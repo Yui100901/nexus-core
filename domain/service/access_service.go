@@ -263,7 +263,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	defer seatLifecycle.RUnlock()
 
 	db := global.DB.WithContext(ctx)
-	product, err := GetProductEntityByID(ctx, db, productID)
+	product, err := heartbeatProduct(ctx, db, productID, versionCode)
 	if err != nil {
 		return nil, WrapInternal("get product failed", err)
 	}
@@ -305,16 +305,17 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil, err
 	}
 
-	node, err := GetNodeEntityByCode(ctx, db, deviceCode)
+	row, err := nodeRepo.GetByDeviceCode(ctx, db, deviceCode)
 	if err != nil {
 		return nil, WrapInternal("get node failed", err)
 	}
-	if sessionToken != "" && node == nil {
-		return nil, invalidAccessSession()
-	}
-	if node == nil {
+	if row == nil {
+		if sessionToken != "" {
+			return nil, invalidAccessSession()
+		}
 		return nil, accessDenied(ErrorKindNotFound, "node_not_found", "node not found")
 	}
+	node := ToEntityNode(row)
 	if node.Status == entity.NodeStatusForcedOffline {
 		return nil, accessDenied(ErrorKindForbidden, "node_forced_offline", "node forced offline")
 	}
@@ -353,14 +354,22 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	// In shared mode this callback runs only after the database admission lock.
 	commitHeartbeat := func(tx *gorm.DB) error {
 		now := time.Now()
-		if sessionToken != "" {
+		if sessionToken != "" && !shared {
 			if err := refreshAccessSession(tx, &binding, sessionToken, now); err != nil {
 				return err
 			}
 		}
+		// The session deadline is durable on every success. Only coalesce the
+		// device timestamp for an already admitted seat under the local barrier.
+		if !shared && sessionToken != "" && recentNodeHeartbeat(row, now) &&
+			!ControlEnabled() && monitor.GlobalStat.HasOnlineNode(seat.Key()) {
+			return nil
+		}
+		// A heartbeat is telemetry, not a change to node management metadata.
+		// Leave the updated_at index and updated_by untouched.
 		result := tx.Model(&model.Node{}).
 			Where("id = ? AND device_code = ? AND status = ?", node.ID, deviceCode, entity.NodeStatusNormal).
-			Updates(map[string]interface{}{
+			UpdateColumns(map[string]any{
 				"last_seen_at": now,
 				"online_at":    gorm.Expr("COALESCE(online_at, ?)", now),
 			})
@@ -382,7 +391,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil
 	}
 	if shared {
-		err = commitSharedHeartbeat(db, license, &binding, commitHeartbeat)
+		err = commitSharedHeartbeat(db, license, &binding, sessionToken, commitHeartbeat)
 	} else if sessionToken != "" {
 		err = db.Transaction(commitHeartbeat)
 	} else {
@@ -395,6 +404,16 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		monitor.GlobalMonitor.HeartBeatUntil(seat.Key(), seatTimeout, license.ExpiredAt)
 	}
 	return &confirmedHeartbeat{NodeLicenseBinding: &binding, license: license}, nil
+}
+
+// Repeated sends cannot postpone the next write indefinitely: measure
+// from the last persisted observation, never from an in-memory retry.
+func recentNodeHeartbeat(row *model.Node, now time.Time) bool {
+	if row.OnlineAt == nil || row.LastSeenAt == nil {
+		return false
+	}
+	age := now.Sub(*row.LastSeenAt)
+	return age >= 0 && age < time.Second
 }
 
 func getPendingControlSummary(ctx context.Context, binding *model.NodeLicenseBinding) (*PendingControlSummary, error) {

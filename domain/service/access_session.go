@@ -92,15 +92,20 @@ func heartbeatLicenseID(db *gorm.DB, productID uint, licenseKey, token string) (
 	return binding.LicenseID, nil
 }
 
+// Include the digest and deadline in the UPDATE, even when extending the
+// session alongside a seat lease. A stale request cannot revive a session.
+func updateLiveSession(query *gorm.DB, fields map[string]any, token string, now time.Time) *gorm.DB {
+	next := now.Add(sessionIdleTimeout).UnixNano()
+	fields["session_expires_ns"] = gorm.Expr("CASE WHEN session_expires_ns < ? THEN ? ELSE session_expires_ns END", next, next)
+	return query.Where("session_token_hash = ? AND session_expires_ns > ?", sessionDigest(token), now.UnixNano()).
+		UpdateColumns(fields)
+}
+
 // Sliding idle timeout. Retry with the same bearer if a response is lost.
-// The digest and deadline are tested in the UPDATE itself so stale requests
-// cannot revive expired, revoked or replaced sessions.
 func refreshAccessSession(tx *gorm.DB, binding *model.NodeLicenseBinding, token string, now time.Time) error {
 	next := now.Add(sessionIdleTimeout).UnixNano()
-	res := tx.Model(&model.NodeLicenseBinding{}).
-		Where("id = ? AND status = ? AND session_token_hash = ? AND session_expires_ns > ?",
-			binding.ID, entity.BindingStatusBound, sessionDigest(token), now.UnixNano()).
-		UpdateColumn("session_expires_ns", gorm.Expr("CASE WHEN session_expires_ns < ? THEN ? ELSE session_expires_ns END", next, next))
+	query := tx.Model(&model.NodeLicenseBinding{}).Where("id = ? AND status = ?", binding.ID, entity.BindingStatusBound)
+	res := updateLiveSession(query, map[string]any{}, token, now)
 	if res.Error != nil {
 		return WrapInternal("refresh access session failed", res.Error)
 	}
