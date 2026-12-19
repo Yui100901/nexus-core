@@ -217,6 +217,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil, ErrConflict("license not active")
 	case entity.StatusActive:
 	case entity.StatusExpired:
+		monitor.GlobalMonitor.ExpireDue()
 		return nil, ErrConflict("license expired")
 	case entity.StatusRevoked:
 		return nil, ErrForbidden("invalid license")
@@ -278,7 +279,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 			return nil, ErrConflict("node is no longer active")
 		}
 	}
-	monitor.GlobalMonitor.HeartBeat(seat.Key(), seatTimeout)
+	monitor.GlobalMonitor.HeartBeatUntil(seat.Key(), seatTimeout, license.ExpiredAt)
 	return &binding, nil
 }
 
