@@ -727,7 +727,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/api.CommonResponse"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.LicenseData"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "400": {
@@ -746,6 +758,91 @@ const docTemplate = `{
             }
         },
         "/licenses": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "licenses"
+                ],
+                "summary": "List licenses",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Product ID",
+                        "name": "product_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "License status",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Last 1 to 4 alphanumeric characters",
+                        "name": "license_key_suffix",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page Size",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Limit",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/dto.LicenseData"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            },
             "post": {
                 "description": "Create a new license with scopes",
                 "consumes": [
@@ -867,7 +964,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/api.CommonResponse"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.LicenseData"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "400": {
@@ -923,6 +1032,13 @@ const docTemplate = `{
                 "summary": "Update license",
                 "parameters": [
                     {
+                        "type": "integer",
+                        "description": "License ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
                         "description": "Update License",
                         "name": "body",
                         "in": "body",
@@ -941,6 +1057,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
@@ -968,13 +1090,11 @@ const docTemplate = `{
                 "summary": "Remove all node bindings of a license",
                 "parameters": [
                     {
-                        "description": "CleanLicenseBindings",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dto.UpdateLicenseCommand"
-                        }
+                        "type": "integer",
+                        "description": "License ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
                     }
                 ],
                 "responses": {
@@ -2641,25 +2761,31 @@ const docTemplate = `{
             }
         },
         "dto.UpdateLicenseCommand": {
-            "description": "Command to update a license",
+            "description": "仅更新提供的字段，至少提交一项。备注可用 null 清除，其他字段不接受 null。",
             "type": "object",
             "properties": {
                 "feature_mask": {
+                    "description": "空字符串清除功能掩码",
                     "type": "string"
                 },
                 "id": {
-                    "description": "许可证ID",
+                    "description": "兼容旧入口。PATCH 以路径为准",
                     "type": "integer"
                 },
                 "max_concurrent": {
-                    "type": "integer"
+                    "description": "最大并发数，0 表示不限",
+                    "type": "integer",
+                    "minimum": 0
                 },
                 "max_nodes": {
-                    "type": "integer"
+                    "description": "最大节点数，0 表示不限",
+                    "type": "integer",
+                    "minimum": 0
                 },
                 "remark": {
-                    "description": "备注",
-                    "type": "string"
+                    "description": "null 清除备注，空字符串保存为空字符串",
+                    "type": "string",
+                    "x-nullable": true
                 }
             }
         },
@@ -2839,6 +2965,53 @@ const docTemplate = `{
                 "versionCode": {
                     "description": "版本号，遵循语义化版本规范",
                     "type": "string"
+                }
+            }
+        },
+        "dto.LicenseData": {
+            "type": "object",
+            "properties": {
+                "activated_at": {
+                    "type": "string"
+                },
+                "current_node_count": {
+                    "type": "integer"
+                },
+                "expired_at": {
+                    "type": "string"
+                },
+                "feature_mask": {
+                    "type": "string"
+                },
+                "id": {
+                    "description": "许可证ID",
+                    "type": "integer"
+                },
+                "license_key_hint": {
+                    "description": "脱敏标识",
+                    "type": "string"
+                },
+                "max_concurrent": {
+                    "type": "integer"
+                },
+                "max_nodes": {
+                    "type": "integer"
+                },
+                "product_id": {
+                    "description": "产品ID",
+                    "type": "integer"
+                },
+                "remark": {
+                    "description": "备注",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "状态",
+                    "type": "integer"
+                },
+                "validity_hours": {
+                    "description": "有效时长（小时）",
+                    "type": "integer"
                 }
             }
         }

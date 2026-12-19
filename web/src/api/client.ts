@@ -7,6 +7,7 @@ import type {
   HeartbeatResult,
   IssuedLicenseData,
   LicenseData,
+  LicensePatch,
   NodeCapabilityData,
   NodeData,
   NodeHeartbeat,
@@ -205,7 +206,7 @@ export const api = {
   },
   getLicense: (id: number) => request<LicenseData>(`/licenses/${id}`),
   getLicenseByKey: (key: string) => request<LicenseData>('/licenses/lookup', { method: 'POST', ...jsonBody({ license_key: key }) }),
-  updateLicense: (id: number, data: { max_nodes: number; max_concurrent: number; feature_mask: string; remark?: string | null }) =>
+  updateLicense: (id: number, data: LicensePatch) =>
     request<string>(`/licenses/${id}`, { method: 'PATCH', ...jsonBody(data) }),
   renewLicense: (id: number, extra_hours: number) =>
     request<string>(`/licenses/${id}/renew`, { method: 'POST', ...jsonBody({ extra_hours }) }),

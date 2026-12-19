@@ -27,12 +27,17 @@ export interface LicenseData {
   product_id: number;
   license_key_hint: string;
   validity_hours: number;
+  activated_at: string | null;
+  expired_at: string | null;
+  current_node_count: number;
   status: number;
   remark?: string | null;
   max_nodes: number;
   max_concurrent: number;
   feature_mask: string;
 }
+
+export type LicensePatch = Partial<Pick<LicenseData, 'max_nodes' | 'max_concurrent' | 'feature_mask' | 'remark'>>;
 
 export interface IssuedLicenseData extends LicenseData {
   license_key: string;

@@ -38,7 +38,7 @@ async def mock_page(ctx, page, handler, control=True):
                 return await route.fulfill(path=file)
             return await route.abort()
         headers = {'Access-Control-Allow-Origin': UI,
-                   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+                   'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
                    'Access-Control-Allow-Headers': 'content-type, authorization'}
         if req.method == 'OPTIONS':
             return await route.fulfill(status=204, headers=headers)
@@ -123,6 +123,46 @@ async def check_environment(ctx):
     await switch('http://localhost:8082')
     await expect(p.locator('.health-pill.bad')).to_be_visible()
     await expect(button(p, '吊销')).to_have_count(0)
+
+
+async def check_license_patch(ctx):
+    rows = [
+        {'id': 7, 'product_id': 11, 'status': 1, 'license_key_hint': '****1234',
+         'max_nodes': 3, 'current_node_count': 2, 'max_concurrent': 1, 'feature_mask': 'special',
+         'validity_hours': 72, 'activated_at': '2026-01-07T08:12:00Z',
+         'expired_at': '2026-01-12T14:34:56Z', 'remark': 'before'},
+        {'id': 8, 'product_id': 11, 'status': 0, 'license_key_hint': '****5678',
+         'max_nodes': 0, 'current_node_count': 0, 'max_concurrent': 0, 'feature_mask': '',
+         'validity_hours': 72, 'activated_at': None, 'expired_at': None, 'remark': None},
+    ]
+    changes = []
+
+    async def handler(req, url):
+        if url.path == '/licenses':
+            return rows
+        if req.method == 'PATCH' and url.path == '/licenses/7':
+            changes.append(req.post_data_json)
+            rows[0].update(changes[-1])
+            return 'updated'
+        return {}
+
+    p = await mock_page(ctx, '/licenses', handler)
+    await login(p)
+    headers = await p.locator('thead th').all_inner_texts()
+    active, inactive = (p.locator('tbody tr').nth(i) for i in range(2))
+    for title, key in [('激活时间', 'activated_at'), ('到期时间', 'expired_at')]:
+        column = headers.index(title)
+        stamp = await p.evaluate('v => new Date(v).toLocaleString()', rows[0][key])
+        await expect(active.locator('td').nth(column)).to_have_text(stamp)
+        await expect(inactive.locator('td').nth(column)).to_have_text('-')
+    dialog = p.locator('form.modal-panel')
+    for field, value in [('备注', 'only this note'), ('最大并发', '0')]:
+        await button(active, '编辑').click()
+        await dialog.get_by_label(field).fill(value)
+        async with p.expect_response(lambda r: r.request.method == 'PATCH'):
+            await button(dialog, '保存修改').click()
+        await expect(dialog).to_have_count(0)
+    assert changes == [{'remark': 'only this note'}, {'max_concurrent': 0}]
 
 
 async def check_nodes(ctx):
@@ -307,7 +347,7 @@ async def main():
     args = parser.parse_args()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium)
-        for test in (check_environment, check_nodes, check_auth, check_device_credentials):
+        for test in (check_environment, check_license_patch, check_nodes, check_auth, check_device_credentials):
             ctx = await browser.new_context(offline=True, service_workers='block',
                                             viewport={'width': 1600, 'height': 1100})
             ctx.set_default_timeout(5000)
