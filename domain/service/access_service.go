@@ -30,10 +30,16 @@ type AutoBindResult struct {
 	BindingOK bool
 }
 
-// HeartbeatResult 返回心跳结果（简化）
+// HeartbeatResult 携带本次准入使用的授权快照，空掩码也必须返回。
 type HeartbeatResult struct {
-	Online         bool                   `json:"online"`
-	PendingControl *PendingControlSummary `json:"pending_control,omitempty"`
+	NodeID             uint                   `json:"node_id"`
+	LicenseID          uint                   `json:"license_id"`
+	ProductID          uint                   `json:"product_id"`
+	FeatureMask        string                 `json:"feature_mask"`
+	EntitlementVersion uint64                 `json:"entitlement_version"`
+	ExpiredAt          *time.Time             `json:"expired_at"`
+	Online             bool                   `json:"online"`
+	PendingControl     *PendingControlSummary `json:"pending_control,omitempty"`
 }
 
 // Register 执行自动节点绑定注册逻辑
@@ -126,6 +132,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			if result.RowsAffected != 1 {
 				return ErrConflict("license changed during activation, retry registration")
 			}
+			license.LifecycleVersion++
 		}
 
 		result = &RegisterResult{
@@ -135,6 +142,8 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			LicenseKeyHint:     licenseKeyHint(license.LicenseKey),
 			LicenseStatus:      int(license.Status),
 			FeatureMask:        license.FeatureMask,
+			EntitlementVersion: license.LifecycleVersion + 1,
+			ExpiredAt:          license.ExpiredAt,
 			MaxNodes:           license.MaxNodes,
 			CurrentNodeCount:   license.CurrentNodeCount,
 			MaxConcurrent:      license.MaxConcurrent,
@@ -171,10 +180,25 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 	if err != nil {
 		log.Printf("pending control summary unavailable for node %d", binding.NodeID)
 	}
-	return &HeartbeatResult{Online: true, PendingControl: pendingControl}, nil
+	return &HeartbeatResult{
+		NodeID:             binding.NodeID,
+		LicenseID:          binding.license.ID,
+		ProductID:          binding.license.ProductID,
+		FeatureMask:        binding.license.FeatureMask,
+		EntitlementVersion: binding.license.LifecycleVersion + 1,
+		ExpiredAt:          binding.license.ExpiredAt,
+		Online:             true,
+		PendingControl:     pendingControl,
+	}, nil
 }
 
-func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, versionCode, licenseKey string) (*model.NodeLicenseBinding, error) {
+// 复用已通过校验的同一份授权，避免二次读取拼出不一致的版本与权益。
+type confirmedHeartbeat struct {
+	*model.NodeLicenseBinding
+	license *entity.License
+}
+
+func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, versionCode, licenseKey string) (*confirmedHeartbeat, error) {
 	seatLifecycle.RLock()
 	defer seatLifecycle.RUnlock()
 
@@ -280,7 +304,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		}
 	}
 	monitor.GlobalMonitor.HeartBeatUntil(seat.Key(), seatTimeout, license.ExpiredAt)
-	return &binding, nil
+	return &confirmedHeartbeat{NodeLicenseBinding: &binding, license: license}, nil
 }
 
 func getPendingControlSummary(ctx context.Context, nodeID, bindingID uint) (*PendingControlSummary, error) {

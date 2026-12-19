@@ -17,6 +17,7 @@ const docTemplate = `{
     "paths": {
         "/access/heartbeat": {
             "post": {
+                "description": "成功心跳返回同一授权的 feature_mask、entitlement_version 和 expired_at。空字符串清空权益，同一绑定只应用较新版本。",
                 "consumes": [
                     "application/json"
                 ],
@@ -62,6 +63,7 @@ const docTemplate = `{
         },
         "/access/register": {
             "post": {
+                "description": "注册成功后返回 feature_mask、entitlement_version 和 expired_at。",
                 "consumes": [
                     "application/json"
                 ],
@@ -844,7 +846,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Create a new license with scopes",
+                "description": "Issue a license with optional client features",
                 "consumes": [
                     "application/json"
                 ],
@@ -2762,6 +2764,11 @@ const docTemplate = `{
                 "count": {
                     "type": "integer"
                 },
+                "feature_mask": {
+                    "description": "初始功能掩码，省略或空字符串表示无附加功能",
+                    "type": "string",
+                    "maxLength": 255
+                },
                 "max_concurrent": {
                     "type": "integer"
                 },
@@ -2868,6 +2875,11 @@ const docTemplate = `{
                 "validity_hours"
             ],
             "properties": {
+                "feature_mask": {
+                    "description": "初始功能掩码，省略或空字符串表示无附加功能",
+                    "type": "string",
+                    "maxLength": 255
+                },
                 "max_concurrent": {
                     "description": "并发限制",
                     "type": "integer"
@@ -3168,7 +3180,8 @@ const docTemplate = `{
             "properties": {
                 "feature_mask": {
                     "description": "空字符串清除功能掩码",
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 255
                 },
                 "id": {
                     "description": "兼容旧入口。PATCH 以路径为准",

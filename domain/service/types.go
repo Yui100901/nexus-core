@@ -14,18 +14,20 @@ type AccessCommand struct {
 }
 
 type RegisterResult struct {
-	NodeToken          string `json:"node_token,omitempty"`
-	NodeID             uint   `json:"node_id"`
-	LicenseID          uint   `json:"license_id"`
-	ProductID          uint   `json:"product_id"`
-	LicenseKeyHint     string `json:"license_key_hint"`
-	LicenseStatus      int    `json:"license_status"`
-	FeatureMask        string `json:"feature_mask"`
-	MaxNodes           int    `json:"max_nodes"`
-	CurrentNodeCount   int    `json:"current_node_count"`
-	MaxConcurrent      int    `json:"max_concurrent"`
-	HeartbeatInterval  int    `json:"heartbeat_interval"`
-	BindingEstablished bool   `json:"binding_established"`
+	NodeToken          string     `json:"node_token,omitempty"`
+	NodeID             uint       `json:"node_id"`
+	LicenseID          uint       `json:"license_id"`
+	ProductID          uint       `json:"product_id"`
+	LicenseKeyHint     string     `json:"license_key_hint"`
+	LicenseStatus      int        `json:"license_status"`
+	FeatureMask        string     `json:"feature_mask"`
+	EntitlementVersion uint64     `json:"entitlement_version"`
+	ExpiredAt          *time.Time `json:"expired_at"`
+	MaxNodes           int        `json:"max_nodes"`
+	CurrentNodeCount   int        `json:"current_node_count"`
+	MaxConcurrent      int        `json:"max_concurrent"`
+	HeartbeatInterval  int        `json:"heartbeat_interval"`
+	BindingEstablished bool       `json:"binding_established"`
 }
 
 type CreateLicenseCommand struct {
@@ -33,6 +35,7 @@ type CreateLicenseCommand struct {
 	ValidityHours int
 	MaxNodes      int
 	MaxConcurrent int
+	FeatureMask   string
 	Remark        *string
 }
 
@@ -41,6 +44,7 @@ type BatchCreateLicenseCommand struct {
 	ValidityHours int
 	MaxNodes      int
 	MaxConcurrent int
+	FeatureMask   string
 	Remark        *string
 	Count         int
 }

@@ -43,6 +43,9 @@ export interface LicenseData {
   feature_mask: string;
 }
 
+export type LicenseIssue = Pick<LicenseData, 'product_id' | 'validity_hours' | 'max_nodes' | 'max_concurrent'>
+  & Partial<Pick<LicenseData, 'feature_mask' | 'remark'>>;
+
 export type LicensePatch = Partial<Pick<LicenseData, 'max_nodes' | 'max_concurrent' | 'feature_mask' | 'remark'>>;
 
 export interface IssuedLicenseData extends LicenseData {
@@ -128,6 +131,8 @@ export interface RegisterResult {
   license_key_hint: string;
   license_status: number;
   feature_mask: string;
+  entitlement_version: number;
+  expired_at: string | null;
   max_nodes: number;
   current_node_count: number;
   max_concurrent: number;
@@ -135,8 +140,9 @@ export interface RegisterResult {
   binding_established: boolean;
 }
 
-export interface HeartbeatResult {
-  online?: boolean;
+export interface HeartbeatResult extends Pick<RegisterResult,
+  'node_id' | 'product_id' | 'license_id' | 'feature_mask' | 'entitlement_version' | 'expired_at'> {
+  online: boolean;
   pending_control?: {
     count: number;
     command_ids: number[];

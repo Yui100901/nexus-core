@@ -80,6 +80,7 @@ curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080
     "validity_hours": 720,
     "max_nodes": 2,
     "max_concurrent": 1,
+    "feature_mask": "tier.pro",
     "remark": "demo license"
   }'
 ```
@@ -94,6 +95,7 @@ curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080
     "validity_hours": 720,
     "max_nodes": 2,
     "max_concurrent": 1,
+    "feature_mask": "tier.basic",
     "count": 10
   }'
 ```
@@ -157,7 +159,7 @@ curl -X POST http://localhost:8080/access/heartbeat \
   }'
 ```
 
-心跳响应会包含 `pending_control`，用于提示节点是否存在待处理控制任务摘要。
+注册和每次成功心跳都会返回当前授权的[功能快照](license-management.md#客户端功能同步)。升级、降级或清空功能后，客户端可直接应用心跳中的新版本。正常响应中的 `pending_control` 提供待处理的控制任务摘要，摘要查询失败时该字段可能省略。
 
 ## 节点管理
 

@@ -128,6 +128,47 @@ async def check_environment(ctx):
     await expect(button(p, '吊销')).to_have_count(0)
 
 
+async def check_initial_features(ctx):
+    rows = []
+    issued = []
+
+    async def handler(req, url):
+        if url.path == '/health':
+            return {'status': 'ok'}
+        if req.method == 'GET' and url.path == '/licenses':
+            return rows
+        if req.method == 'POST' and url.path in ('/licenses', '/licenses/batch'):
+            body = req.post_data_json
+            issued.append((url.path, body.get('feature_mask')))
+            result = []
+            for _ in range(body.get('count', 1)):
+                row = {**body, 'id': len(rows) + 1, 'status': 0, 'license_key_hint': '****hint'}
+                rows.append(row)
+                result.append({**row, 'license_key': 'issue-only-test-key'})
+            return result if url.path.endswith('/batch') else result[0]
+        return {}
+
+    p = await mock_page(ctx, '/licenses', handler)
+    await login(p)
+    for submit, mask, count in [('创建', 'tier.pro', 1), ('批量创建', 'tier.basic', 2)]:
+        await button(p, '新增授权').click()
+        form = p.locator('form').filter(has=button(p, submit))
+        field = form.get_by_label('功能掩码')
+        if count > 1:
+            await form.get_by_label('数量').fill(str(count))
+        await field.fill('x' * 256)
+        await button(form, submit).click()
+        await expect(p.get_by_text('功能掩码最多 255 个字符').first).to_be_visible()
+        await field.fill(mask)
+        await button(form, submit).click()
+        dialog = p.get_by_role('dialog')
+        await expect(dialog.get_by_text('功能掩码 ' + mask, exact=True)).to_have_count(count)
+        await button(dialog, '已保存，关闭').click()
+        await expect(p.locator('tbody').get_by_text(mask, exact=True)).to_have_count(count)
+        await expect(p.locator('body')).not_to_contain_text('issue-only-test-key')
+    assert issued == [('/licenses', 'tier.pro'), ('/licenses/batch', 'tier.basic')]
+
+
 async def check_license_patch(ctx):
     rows = [
         {'id': 7, 'product_id': 11, 'status': 1, 'license_key_hint': '****1234',
@@ -544,7 +585,9 @@ async def check_device_credentials(ctx):
         if url.path == '/health':
             return {'status': 'ok'}
         if url.path == '/access/register':
-            return {'node_id': 11, 'node_token': 'device-private'}
+            return {'node_id': 11, 'node_token': 'device-private', 'feature_mask': 'tier.pro'}
+        if url.path == '/access/heartbeat':
+            return {'online': True, 'feature_mask': ''}
         return []
 
     p = await mock_page(ctx, '/control', handler)
@@ -568,6 +611,7 @@ async def check_device_credentials(ctx):
     await key.fill('private-key')
     await button(p, '注册').click()
     await expect(button(p, '复制节点令牌')).to_be_visible()
+    await expect(p.get_by_text('当前功能掩码 tier.pro')).to_be_visible()
     await expect(key).to_have_value('')
     await expect(p.locator('body')).not_to_contain_text('device-private')
     await button(p, '清除令牌').click()
@@ -576,6 +620,7 @@ async def check_device_credentials(ctx):
     async with p.expect_response(BASE + '/access/heartbeat'):
         await button(p, '心跳').click()
     await expect(key).to_have_value('')
+    await expect(p.get_by_text('当前功能掩码 无')).to_be_visible()
     assert 'device-private' not in await p.evaluate('JSON.stringify([localStorage, sessionStorage])')
     assert [(path, auth) for method, path, auth in calls if method == 'POST'] == [
         ('/node-capabilities', 'Bearer device-private'),
@@ -592,7 +637,7 @@ async def main():
     args = parser.parse_args()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium)
-        for test in (check_environment, check_license_patch, check_nodes, check_node_status,
+        for test in (check_environment, check_initial_features, check_license_patch, check_nodes, check_node_status,
                      check_auth, check_device_credentials, check_release_plan, check_product_status):
             ctx = await browser.new_context(offline=True, service_workers='block', timezone_id='Asia/Shanghai',
                                             viewport={'width': 1600, 'height': 1100})

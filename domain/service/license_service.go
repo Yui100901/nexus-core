@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"nexus-core/domain/entity"
 
@@ -53,7 +55,7 @@ func (s *LicenseService) CreateLicense(ctx context.Context, cmd CreateLicenseCom
 		Status:        int(entity.StatusInactive), //默认未激活
 		MaxNodes:      cmd.MaxNodes,
 		MaxConcurrent: cmd.MaxConcurrent,
-		FeatureMask:   "",
+		FeatureMask:   cmd.FeatureMask,
 		Remark:        cmd.Remark,
 	}
 	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -89,7 +91,7 @@ func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreat
 			Status:        int(entity.StatusInactive),
 			MaxNodes:      cmd.MaxNodes,
 			MaxConcurrent: cmd.MaxConcurrent,
-			FeatureMask:   "",
+			FeatureMask:   cmd.FeatureMask,
 			Remark:        cmd.Remark,
 		})
 	}
@@ -120,6 +122,7 @@ func auditIssuance(ctx context.Context, tx *gorm.DB, row *model.License, batch b
 	return recordAuditLog(ctx, tx, "license", row.ID, "create", map[string]any{
 		"product_id": row.ProductID, "batch_create": batch, "validity_hours": row.ValidityHours,
 		"max_nodes": row.MaxNodes, "max_concurrent": row.MaxConcurrent, "status": row.Status,
+		"feature_mask": row.FeatureMask,
 	})
 }
 
@@ -217,6 +220,9 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 		updates["max_concurrent"] = *cmd.MaxConcurrent
 	}
 	if cmd.FeatureMask != nil {
+		if err := validateFeatureMask(*cmd.FeatureMask); err != nil {
+			return err
+		}
 		updates["feature_mask"] = *cmd.FeatureMask
 	}
 	if cmd.ClearRemark && cmd.Remark != nil {
@@ -238,6 +244,10 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 			continue
 		}
 		audit[name] = value
+	}
+	// 与续期共用单调版本，确保功能和到期时间属于同一已提交的授权快照。
+	if cmd.FeatureMask != nil {
+		updates["lifecycle_version"] = gorm.Expr("lifecycle_version + 1")
 	}
 	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).Where("id = ?", cmd.ID).Updates(updates)
@@ -485,6 +495,15 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context) error {
 	})
 }
 
+// 客户端自行解释功能标识。不能静默修剪、截断或替换无效字符。
+func validateFeatureMask(mask string) error {
+	if utf8.RuneCountInString(mask) > 255 || strings.TrimSpace(mask) != mask ||
+		strings.ContainsRune(mask, utf8.RuneError) || strings.IndexFunc(mask, unicode.IsControl) >= 0 {
+		return ErrBadRequest("feature_mask must contain at most 255 characters without surrounding whitespace, control or replacement characters")
+	}
+	return nil
+}
+
 func validateCreateLicenseCommand(cmd CreateLicenseCommand) error {
 	if cmd.ProductID == 0 {
 		return ErrBadRequest("product_id is required")
@@ -498,7 +517,7 @@ func validateCreateLicenseCommand(cmd CreateLicenseCommand) error {
 	if cmd.MaxConcurrent < 0 {
 		return ErrBadRequest("max_concurrent must be greater than or equal to 0")
 	}
-	return nil
+	return validateFeatureMask(cmd.FeatureMask)
 }
 
 func validateBatchCreateLicenseCommand(cmd BatchCreateLicenseCommand) error {
@@ -507,6 +526,7 @@ func validateBatchCreateLicenseCommand(cmd BatchCreateLicenseCommand) error {
 		ValidityHours: cmd.ValidityHours,
 		MaxNodes:      cmd.MaxNodes,
 		MaxConcurrent: cmd.MaxConcurrent,
+		FeatureMask:   cmd.FeatureMask,
 		Remark:        cmd.Remark,
 	}); err != nil {
 		return err

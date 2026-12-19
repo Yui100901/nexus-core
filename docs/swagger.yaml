@@ -107,6 +107,10 @@ definitions:
     properties:
       count:
         type: integer
+      feature_mask:
+        description: 初始功能掩码，省略或空字符串表示无附加功能
+        maxLength: 255
+        type: string
       max_concurrent:
         type: integer
       max_nodes:
@@ -179,6 +183,10 @@ definitions:
   dto.CreateLicenseCommand:
     description: Command to create a license
     properties:
+      feature_mask:
+        description: 初始功能掩码，省略或空字符串表示无附加功能
+        maxLength: 255
+        type: string
       max_concurrent:
         description: 并发限制
         type: integer
@@ -393,6 +401,7 @@ definitions:
     properties:
       feature_mask:
         description: 空字符串清除功能掩码
+        maxLength: 255
         type: string
       id:
         description: 兼容旧入口。PATCH 以路径为准
@@ -655,6 +664,7 @@ paths:
     post:
       consumes:
       - application/json
+      description: 成功心跳返回同一授权的 feature_mask、entitlement_version 和 expired_at。空字符串清空权益，同一绑定只应用较新版本。
       parameters:
       - description: Heartbeat
         in: body
@@ -684,6 +694,7 @@ paths:
     post:
       consumes:
       - application/json
+      description: 注册成功后返回 feature_mask、entitlement_version 和 expired_at。
       parameters:
       - description: Register
         in: body
@@ -1189,7 +1200,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: Create a new license with scopes
+      description: Issue a license with optional client features
       parameters:
       - description: Create License
         in: body

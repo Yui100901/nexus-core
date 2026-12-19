@@ -14,8 +14,10 @@ const form = reactive({
 const pending = ref(false);
 const nodeToken = ref('');
 const registeredNode = ref<number>();
+const features = ref<string>();
 watch(form, () => {
   registeredNode.value = undefined;
+  features.value = undefined;
   nodeToken.value = '';
 }, { flush: 'sync' });
 
@@ -27,11 +29,12 @@ async function run(register: boolean) {
   try {
     if (register) {
       const result = await api.registerAccess(input);
+      features.value = result.feature_mask;
       registeredNode.value = result.node_id;
       nodeToken.value = result.node_token || '';
       notifySuccess('注册成功');
     } else {
-      await api.heartbeat(input);
+      features.value = (await api.heartbeat(input)).feature_mask;
       notifySuccess('心跳成功');
     }
   } catch (err) {
@@ -72,6 +75,7 @@ async function copyNodeToken() {
         <button class="primary-button" type="submit" :disabled="pending || !form.license_key"><PlugZap :size="16" /> 注册</button>
         <button class="secondary-button" type="button" :disabled="pending || !form.license_key" @click="run(false)"><HeartPulse :size="16" /> 心跳</button>
       </div>
+      <p v-if="features !== undefined" class="feature-mask">当前功能掩码 {{ features || '无' }}</p>
       <div v-if="registeredNode" class="button-row wrap">
         <span>节点 #{{ registeredNode }} 已注册</span>
         <button v-if="nodeToken" class="secondary-button" type="button" @click="copyNodeToken">复制节点令牌</button>
@@ -80,3 +84,9 @@ async function copyNodeToken() {
     </form>
   </section>
 </template>
+
+<style scoped>
+.feature-mask {
+  overflow-wrap: anywhere;
+}
+</style>
