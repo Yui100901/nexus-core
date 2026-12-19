@@ -3,6 +3,7 @@ package base
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,14 +174,22 @@ func InitDatabaseSqlite(cfg global.DBConnectConfig) (*gorm.DB, error) {
 	}
 
 	dsn := cfg.DBPath
-	// Set the busy handler on every connection, including reads before admission.
-	// Preserve a deployment's explicit SQLite timeout.
-	if global.DatabaseSeatsEnabled() && !strings.Contains(strings.ToLower(dsn), "busy_timeout") {
-		sep := "?"
-		if strings.Contains(dsn, "?") {
-			sep = "&"
+	if global.DatabaseSeatsEnabled() {
+		// Concurrent DEFERRED transactions can read the same snapshot, then
+		// fail the read-to-write upgrade immediately even with busy_timeout.
+		// Reserve the writer before reading, without replaying any callbacks.
+		path, query, _ := strings.Cut(dsn, "?")
+		params, err := url.ParseQuery(query)
+		if err != nil {
+			return nil, fmt.Errorf("invalid SQLite options: %w", err)
 		}
-		dsn += sep + "_pragma=busy_timeout(2500)"
+		if !params.Has("_txlock") {
+			params.Set("_txlock", "immediate")
+		}
+		if !strings.Contains(strings.ToLower(strings.Join(params["_pragma"], " ")), "busy_timeout") {
+			params.Add("_pragma", "busy_timeout(2500)")
+		}
+		dsn = path + "?" + params.Encode()
 	}
 	db, err := gorm.Open(sqlite.Open(dsn), databaseConfig())
 	if err != nil {

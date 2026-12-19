@@ -207,6 +207,96 @@ async def check_license_patch(ctx):
             await button(dialog, '保存修改').click()
         await expect(dialog).to_have_count(0)
     assert changes == [{'remark': 'only this note'}, {'max_concurrent': 0}]
+    await button(active, '编辑').click()
+    limit = dialog.get_by_label('最大并发')
+    notice = dialog.get_by_role('status')
+    await limit.fill('1')
+    await expect(notice).to_contain_text('保留本次最早上线的 1 台设备')
+    await limit.fill('0')
+    await expect(notice).to_have_count(0)
+    await dialog.get_by_title('关闭', exact=True).click()
+    assert len(changes) == 2
+
+
+async def check_license_renewal(ctx):
+    rows = [{'id': i, 'product_id': 11, 'status': 1, 'max_nodes': 2,
+             'max_concurrent': 1, 'validity_hours': 48} for i in (7, 8)]
+    calls, ledger = [], {}
+
+    def commit(req, path):
+        data = req.post_data_json
+        license_id = int(path.split('/')[2])
+        calls.append((license_id, data))
+        key = (license_id, data['operation_id'])
+        if key not in ledger:
+            ledger[key] = data['extra_hours']
+            rows[license_id - 7]['validity_hours'] += data['extra_hours']
+        assert ledger[key] == data['extra_hours']
+
+    async def handler(req, url):
+        if url.path == '/licenses':
+            return rows
+        if req.method == 'POST' and url.path.endswith('/renew'):
+            commit(req, url.path)
+            return 'renewed'
+        return {}
+
+    p = await mock_page(ctx, '/licenses', handler)
+    await login(p)
+    dialog = p.locator('form.modal-panel')
+    hours = dialog.get_by_label('续期小时')
+    renew = button(dialog, '续期')
+    edit = button(p.locator('.license-list'), '编辑')
+    await edit.first.click()
+    await hours.fill('12')
+    await renew.dblclick(delay=35)
+    await expect(hours).to_have_value('')
+    await expect(renew).to_be_disabled()
+    await expect(p.locator('.license-list tbody tr').first.locator('td').nth(7)).to_have_text('60')
+    assert len(calls) == len(ledger) == 1
+    assert calls[0][1]['operation_id']
+
+    # Accept the second independent order, then drop its response.
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def lose_reply(route):
+        if route.request.method != 'POST':
+            return await route.fallback()
+        commit(route.request, '/licenses/7/renew')
+        started.set()
+        await release.wait()
+        await route.abort('connectionreset')
+
+    await p.route(BASE + '/licenses/7/renew', lose_reply)
+    await hours.fill('12')
+    await hours.press('Enter')
+    await asyncio.wait_for(started.wait(), 5)
+    await expect(renew).to_be_disabled()
+    await expect(hours).to_be_disabled()
+    await renew.evaluate('el => el.click()')
+    release.set()
+    await expect(p.locator('.toast-card.error')).to_be_visible()
+    assert len(calls) == len(ledger) == 2
+    assert calls[0][1]['operation_id'] != calls[1][1]['operation_id']
+    await p.unroute(BASE + '/licenses/7/renew', lose_reply)
+    await p.reload()
+    await edit.last.click()
+    await hours.fill('12')
+    await renew.click()
+    await expect(hours).to_have_value('')
+    await dialog.get_by_title('关闭').click()
+    await edit.first.click()
+    await hours.fill('12')
+    await renew.click()
+    await expect(hours).to_have_value('')
+    assert len(calls) == 4 and len(ledger) == 3
+    assert calls[1] == calls[3] and calls[2][1]['operation_id'] != calls[1][1]['operation_id']
+    assert [row['validity_hours'] for row in rows] == [72, 60]
+
+    await hours.fill('-12')
+    await renew.dblclick(delay=35)
+    await expect(hours).to_have_value('')
+    assert rows[0]['validity_hours'] == 60 and len(calls) == len(ledger) + 1 == 5
 
 
 async def check_license_archive(ctx):
@@ -757,7 +847,8 @@ async def main():
     args = parser.parse_args()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium)
-        for test in (check_environment, check_initial_features, check_license_patch, check_license_archive,
+        for test in (check_environment, check_initial_features, check_license_patch, check_license_renewal,
+                     check_license_archive,
                      check_nodes, check_node_status, check_auth, check_device_credentials,
                      check_release_plan, check_product_status, check_service_scope):
             ctx = await browser.new_context(offline=True, service_workers='block', timezone_id='Asia/Shanghai',

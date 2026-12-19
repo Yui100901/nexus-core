@@ -12,6 +12,7 @@ type NodeLicenseBinding struct {
 	BaseModel
 	SessionTokenHash string     `json:"-" gorm:"size:64;index"`
 	SessionExpiresNS int64      `json:"-" gorm:"column:session_expires_ns;not null;default:0"`
+	SeatStartedNS    int64      `json:"-" gorm:"not null;default:0"`
 	SeatUntilNS      int64      `json:"-" gorm:"not null;default:0;index;index:idx_license_seat,priority:2"`
 	SeatEpoch        uint64     `json:"-" gorm:"not null;default:0"`
 	ControlTokenHash string     `json:"-" gorm:"size:64;index"`

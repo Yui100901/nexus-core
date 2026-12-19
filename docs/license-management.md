@@ -51,6 +51,8 @@
 
 空请求、仅提供 ID、负数配额、非整数配额或将配额和功能掩码设为 `null` 均返回 HTTP 400，整笔修改不生效。管理台只发送发生变化的字段，清空备注时发送 `null`。
 
+若新的 `max_concurrent` 大于零且小于当前在线数，保存后立即保留最早上线的设备，释放超额的后上线席位。所有绑定保留。仅调整 `max_nodes` 不影响已在线的设备。详情见[调低并发上限](seats.md#调低并发上限)。
+
 ## 查询与时间判定
 
 `GET /licenses` 支持组合使用 `product_id`、`license_key_suffix` 和 `status`。Key 尾号为 1 到 4 个英文字母或数字。每次查询以同一时间点判定所有授权，先按实际状态筛选，再按 ID 降序分页。示例请求 `GET /licenses?product_id=1&status=2&page=1&page_size=20` 返回该产品前 20 条已过期授权。
