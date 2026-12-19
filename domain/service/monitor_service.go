@@ -49,6 +49,7 @@ func NewMonitorService() *MonitorService {
 }
 
 func (s *MonitorService) GetOnlineSummary(ctx context.Context) (*OnlineSummaryData, error) {
+	monitor.GlobalMonitor.ExpireDue()
 	snapshot := monitor.GlobalStat.Snapshot()
 	byProduct := map[uint]int{}
 	byLicense := map[uint]int{}

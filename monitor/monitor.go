@@ -108,6 +108,7 @@ func (h *NodeHeap) Pop() interface{} {
 	n := len(old)
 	node := old[n-1]
 	node.index = -1
+	old[n-1] = nil
 	*h = old[:n-1]
 	return node
 }
@@ -116,30 +117,11 @@ func (h *NodeHeap) Pop() interface{} {
 // Collector 接口
 // -----------------------------
 
+// Collectors run synchronously while the monitor is locked. They must not
+// perform I/O or call back into the monitor.
 type StatCollector interface {
 	OnNodeStateChange(node *Node, from, to NodeState)
 }
-
-// -----------------------------
-// 事件系统
-// -----------------------------
-
-type eventType int
-
-const (
-	eventStateChange eventType = iota
-)
-
-type event struct {
-	t    eventType
-	node *Node
-	from NodeState
-	to   NodeState
-}
-
-// -----------------------------
-// Monitor 主结构
-// -----------------------------
 
 type Monitor struct {
 	mu      sync.Mutex
@@ -155,7 +137,7 @@ type Monitor struct {
 
 	Stat StatCollector
 
-	eventCh chan event // Stat 异步事件队列
+	wake chan struct{} // Re-read the next deadline after a heap change.
 }
 
 func NewMonitor(c StatCollector) *Monitor {
@@ -171,7 +153,7 @@ func NewMonitor(c StatCollector) *Monitor {
 		cleanupInterval: 10 * time.Minute,
 		maxOffline:      1 * time.Hour,
 		Stat:            c,
-		eventCh:         make(chan event, 1024),
+		wake:            make(chan struct{}, 1),
 	}
 }
 
@@ -193,137 +175,117 @@ func (m *Monitor) changeState(node *Node, newState NodeState) {
 	old := node.state
 	node.state = newState
 
+	// Seat availability must not depend on delivery through a lossy queue.
+	if m.Stat != nil {
+		m.Stat.OnNodeStateChange(node, old, newState)
+	}
+}
+
+func (m *Monitor) wakeExpiryLoop() {
 	select {
-	case m.eventCh <- event{
-		t:    eventStateChange,
-		node: node,
-		from: old,
-		to:   newState,
-	}:
+	case m.wake <- struct{}{}:
 	default:
-		// 队列满了可选择丢弃
 	}
 }
 
-// -----------------------------
-// 公共逻辑
-// -----------------------------
-
-func (m *Monitor) createNode(id string, timeout time.Duration) {
-	node := NewNode(id, timeout)
-	m.nodeMap[node.ID] = node
-	heap.Push(m.heap, node)
-	m.changeState(node, StateOnline)
-}
-
-func (m *Monitor) updateNode(node *Node) {
-	wasOnline := node.IsOnline()
-
-	node.Heartbeat()
-	heap.Fix(m.heap, node.index)
-
-	if !wasOnline && node.IsOnline() {
-		m.changeState(node, StateOnline)
-	}
-}
-
-// HeartBeat 节点上报心跳
+// HeartBeat records a committed heartbeat. Only online nodes live in the
+// deadline heap. A retained offline record must be enqueued again.
 func (m *Monitor) HeartBeat(id string, timeout time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if node, ok := m.nodeMap[id]; ok {
+	node := m.nodeMap[id]
+	if node == nil {
+		node = NewNode(id, timeout)
+		m.nodeMap[id] = node
+	} else {
 		node.Timeout = timeout
-		m.updateNode(node)
-		return
+		node.Heartbeat()
 	}
-
-	m.createNode(id, timeout)
-}
-
-// -----------------------------
-// 过期检测
-// -----------------------------
-
-func (m *Monitor) offlineCheck() {
-	node := (*m.heap)[0]
-
-	if !node.IsOnline() {
-		heap.Pop(m.heap)
-		m.changeState(node, StateOffline)
+	if node.index < 0 {
+		heap.Push(m.heap, node)
 	} else {
 		heap.Fix(m.heap, node.index)
 	}
-}
-
-// -----------------------------
-// 清理死亡节点
-// -----------------------------
-
-func (m *Monitor) deathCheck(id string, n *Node, now time.Time) {
-	if !n.IsOnline() && now.After(n.expiresAt.Add(m.maxOffline)) {
-		heap.Remove(m.heap, n.index)
-		delete(m.nodeMap, id)
-		m.changeState(n, StateRemoved)
+	m.changeState(node, StateOnline)
+	if node.index == 0 {
+		m.wakeExpiryLoop()
 	}
 }
 
-// -----------------------------
-// 主循环
-// -----------------------------
+// ExpireDue also runs before admission so an already expired seat is available
+// even when the timer goroutine has not run yet.
+func (m *Monitor) ExpireDue() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.offlineCheck()
+}
+
+func (m *Monitor) offlineCheck() {
+	now := time.Now()
+	for m.heap.Len() > 0 && !(*m.heap)[0].expiresAt.After(now) {
+		node := heap.Pop(m.heap).(*Node)
+		m.changeState(node, StateOffline)
+	}
+}
+
+// Only the retained map entry remains after expiry. A live or replaced
+// record must not be removed by cleanup of an earlier session.
+func (m *Monitor) deathCheck(id string, n *Node, now time.Time) {
+	if n.state != StateOffline || m.nodeMap[id] != n || now.Before(n.expiresAt.Add(m.maxOffline)) {
+		return
+	}
+	delete(m.nodeMap, id)
+	m.changeState(n, StateRemoved)
+}
+
+// ReleaseMatching invalidates only the affected bindings after a committed
+// administrative change. Match must not block or call back into the monitor.
+func (m *Monitor) ReleaseMatching(match func(*OnlineNodeKey) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, node := range m.nodeMap {
+		key, err := From(id)
+		if err != nil || !match(key) {
+			continue
+		}
+		if node.index >= 0 {
+			heap.Remove(m.heap, node.index)
+		}
+		delete(m.nodeMap, id)
+		m.changeState(node, StateRemoved)
+	}
+	m.wakeExpiryLoop()
+}
 
 func (m *Monitor) Start() {
-	m.wg.Add(3)
-
+	m.wg.Add(2)
 	go m.expiryLoop()
 	go m.cleanupLoop()
-	go m.eventLoop()
 }
 
 func (m *Monitor) expiryLoop() {
 	defer m.wg.Done()
-
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
-
 	for {
 		m.mu.Lock()
-		if m.heap.Len() == 0 {
-			m.mu.Unlock()
-			timer.Reset(time.Second)
-			select {
-			case <-m.ctx.Done():
-				return
-			case <-timer.C:
-				continue
-			}
+		m.offlineCheck()
+		var deadline <-chan time.Time
+		if m.heap.Len() > 0 {
+			timer.Reset((*m.heap)[0].Remaining())
+			deadline = timer.C
+		} else {
+			timer.Stop()
 		}
-
-		node := (*m.heap)[0]
-		wait := node.Remaining()
 		m.mu.Unlock()
-
-		if wait < 0 {
-			wait = 0
-		}
-
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(wait)
 
 		select {
 		case <-m.ctx.Done():
 			return
-		case <-timer.C:
+		case <-m.wake:
+		case <-deadline:
 		}
-
-		m.mu.Lock()
-		m.offlineCheck()
-		m.mu.Unlock()
 	}
 }
 
@@ -339,6 +301,7 @@ func (m *Monitor) cleanupLoop() {
 			return
 		case <-ticker.C:
 			m.mu.Lock()
+			m.offlineCheck()
 			now := time.Now()
 			for id, node := range m.nodeMap {
 				m.deathCheck(id, node, now)
@@ -347,29 +310,6 @@ func (m *Monitor) cleanupLoop() {
 		}
 	}
 }
-
-func (m *Monitor) eventLoop() {
-	defer m.wg.Done()
-
-	for {
-		select {
-		case <-m.ctx.Done():
-			return
-		case ev := <-m.eventCh:
-			if m.Stat == nil {
-				continue
-			}
-
-			if ev.t == eventStateChange {
-				m.Stat.OnNodeStateChange(ev.node, ev.from, ev.to)
-			}
-		}
-	}
-}
-
-// -----------------------------
-// 停止
-// -----------------------------
 
 func (m *Monitor) Stop() {
 	m.cancel()

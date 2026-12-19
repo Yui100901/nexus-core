@@ -165,7 +165,7 @@ func (s *NodeService) ListNodes(ctx context.Context, cmd ListNodesCommand) ([]No
 
 // DeleteNode 删除节点，并移除所有绑定
 func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return releaseAfterCommit(ctx, nodeSeats(id), func(tx *gorm.DB) error {
 		var activeBindings []model.NodeLicenseBinding
 		if err := tx.Where("node_id = ? AND status = ?", id, entity.BindingStatusBound).
 			Find(&activeBindings).Error; err != nil {
@@ -194,19 +194,19 @@ func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
 }
 
 func (s *NodeService) BanNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
-	return s.updateNodeStatus(ctx, cmd.NodeID, entity.NodeStatusBanned, cmd.Reason)
+	return releaseAfterCommit(ctx, nodeSeats(cmd.NodeID), func(tx *gorm.DB) error {
+		return s.updateNodeStatus(ctx, tx, cmd.NodeID, entity.NodeStatusBanned, cmd.Reason)
+	})
 }
 
 func (s *NodeService) UnbanNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
-	return s.updateNodeStatus(ctx, cmd.NodeID, entity.NodeStatusNormal, cmd.Reason)
+	return s.updateNodeStatus(ctx, global.DB.WithContext(ctx), cmd.NodeID, entity.NodeStatusNormal, cmd.Reason)
 }
 
 func (s *NodeService) ForceOfflineNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
 	now := time.Now()
 	reason := normalizeOptionalReason(cmd.Reason)
-	onlineKeys := make([]string, 0)
-
-	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return releaseAfterCommit(ctx, nodeSeats(cmd.NodeID), func(tx *gorm.DB) error {
 		var node model.Node
 		if err := tx.Where("id = ?", cmd.NodeID).First(&node).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -224,12 +224,6 @@ func (s *NodeService) ForceOfflineNode(ctx context.Context, cmd UpdateNodeStatus
 			return WrapInternal("force offline node failed", err)
 		}
 
-		keys, err := onlineKeysForNode(ctx, tx, cmd.NodeID)
-		if err != nil {
-			return err
-		}
-		onlineKeys = keys
-
 		auditData := map[string]interface{}{
 			"status": entity.NodeStatusForcedOffline,
 		}
@@ -239,21 +233,13 @@ func (s *NodeService) ForceOfflineNode(ctx context.Context, cmd UpdateNodeStatus
 		recordAuditLog(ctx, tx, "node", cmd.NodeID, "force_offline", auditData)
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	for _, key := range onlineKeys {
-		monitor.GlobalStat.RemoveOnlineNode(key)
-	}
-	return nil
 }
 
 func (s *NodeService) RestoreOnlineNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
 	return restoreNodeOnline(ctx, global.DB.WithContext(ctx), cmd.NodeID, cmd.Reason, "restore_online")
 }
 
-func (s *NodeService) updateNodeStatus(ctx context.Context, nodeID uint, status int, reason *string) error {
+func (s *NodeService) updateNodeStatus(ctx context.Context, db *gorm.DB, nodeID uint, status int, reason *string) error {
 	now := time.Now()
 	updates := map[string]interface{}{
 		"status": status,
@@ -271,7 +257,7 @@ func (s *NodeService) updateNodeStatus(ctx context.Context, nodeID uint, status 
 		}
 	}
 	if status == entity.NodeStatusNormal {
-		result := global.DB.WithContext(ctx).
+		result := db.
 			Exec("UPDATE node SET status = ?, banned_at = NULL, ban_reason = NULL, forced_offline_at = NULL, forced_offline_reason = NULL WHERE id = ? AND deleted_at IS NULL", status, nodeID)
 		if result.Error != nil {
 			return WrapInternal("update node status failed", result.Error)
@@ -279,7 +265,7 @@ func (s *NodeService) updateNodeStatus(ctx context.Context, nodeID uint, status 
 		if result.RowsAffected == 0 {
 			return ErrNotFound("node not found")
 		}
-		recordAuditLog(ctx, global.DB.WithContext(ctx), "node", nodeID, "unban", auditData)
+		recordAuditLog(ctx, db, "node", nodeID, "unban", auditData)
 		return nil
 	}
 	if status == entity.NodeStatusBanned {
@@ -288,7 +274,7 @@ func (s *NodeService) updateNodeStatus(ctx context.Context, nodeID uint, status 
 		updates["offline_at"] = now
 	}
 
-	query := global.DB.WithContext(ctx).Model(&model.Node{}).Where("id = ?", nodeID)
+	query := db.Model(&model.Node{}).Where("id = ?", nodeID)
 	result := query.Updates(updates)
 	if result.Error != nil {
 		return WrapInternal("update node status failed", result.Error)
@@ -302,7 +288,7 @@ func (s *NodeService) updateNodeStatus(ctx context.Context, nodeID uint, status 
 	} else if status == entity.NodeStatusNormal {
 		action = "unban"
 	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "node", nodeID, action, auditData)
+	recordAuditLog(ctx, db, "node", nodeID, action, auditData)
 	return nil
 }
 
@@ -415,7 +401,10 @@ func (s *NodeService) AutoBind(ctx context.Context, cmd AutoBindCommand) error {
 
 func (s *NodeService) UnbindByID(ctx context.Context, cmd UnbindCommand) error {
 	nodeID, licenseID := cmd.NodeID, cmd.LicenseID
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	match := func(key *monitor.OnlineNodeKey) bool {
+		return key.NodeID == nodeID && key.LicenseID == licenseID
+	}
+	return releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
 		// 查找是否已有绑定关系
 		var binding model.NodeLicenseBinding
 		err := tx.Where("node_id = ? AND license_id = ?", nodeID, licenseID).
@@ -515,27 +504,6 @@ func normalizeOptionalReason(reason *string) *string {
 		return nil
 	}
 	return &trimmed
-}
-
-func onlineKeysForNode(ctx context.Context, db *gorm.DB, nodeID uint) ([]string, error) {
-	type bindingKey struct {
-		ProductID uint
-		LicenseID uint
-	}
-	var rows []bindingKey
-	if err := db.WithContext(ctx).Table("node_license_binding AS b").
-		Select("b.product_id, b.license_id").
-		Joins("JOIN license AS l ON l.id = b.license_id").
-		Where("b.node_id = ? AND b.status = ? AND b.deleted_at IS NULL AND l.deleted_at IS NULL", nodeID, entity.BindingStatusBound).
-		Scan(&rows).Error; err != nil {
-		return nil, WrapInternal("get node online keys failed", err)
-	}
-
-	keys := make([]string, 0, len(rows))
-	for _, row := range rows {
-		keys = append(keys, monitor.NewOnlineNodeKey(row.ProductID, nodeID, row.LicenseID).Key())
-	}
-	return keys, nil
 }
 
 func normalizeNodeMetadata(metadata string) (datatypes.JSON, error) {

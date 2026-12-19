@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log"
 	"nexus-core/domain/entity"
 	"nexus-core/global"
 	"nexus-core/monitor"
@@ -145,7 +146,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			MaxNodes:           license.MaxNodes,
 			CurrentNodeCount:   license.CurrentNodeCount,
 			MaxConcurrent:      license.MaxConcurrent,
-			HeartbeatInterval:  60,
+			HeartbeatInterval:  int(heartbeatInterval / time.Second),
 			BindingEstablished: bound,
 		}
 		recordAuditLog(ctx, tx, "node", node.ID, "register", map[string]interface{}{
@@ -173,6 +174,24 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 		return nil, ErrBadRequest("product version not supported")
 	}
 
+	node, err := confirmHeartbeat(ctx, deviceCode, productID, licenseKey)
+	if err != nil {
+		return nil, err
+	}
+
+	// A confirmed heartbeat remains successful even if the optional command
+	// summary is temporarily unavailable. Retry the summary on the next beat.
+	pendingControl, err := getPendingControlSummary(ctx, node.ID)
+	if err != nil {
+		log.Printf("pending control summary unavailable for node %d", node.ID)
+	}
+	return &HeartbeatResult{Online: true, PendingControl: pendingControl}, nil
+}
+
+func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, licenseKey string) (*entity.Node, error) {
+	seatLifecycle.RLock()
+	defer seatLifecycle.RUnlock()
+
 	license, err := GetLicenseEntityByKey(ctx, global.DB.WithContext(ctx), licenseKey)
 	if err != nil {
 		return nil, WrapInternal("get license failed", err)
@@ -183,6 +202,13 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 
 	if license.ProductID != productID {
 		return nil, ErrForbidden("product not supported")
+	}
+
+	admission := &seatAdmissions[license.ID%uint(len(seatAdmissions))]
+	admission.Lock()
+	defer admission.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	currentStatus := license.CalculateStatus(time.Now())
@@ -223,32 +249,37 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 	}
 
 	seat := monitor.NewOnlineNodeKey(productID, node.ID, license.ID)
-	onlineKey := seat.Key()
-
-	// 并发检查，同一个节点刷新心跳不占用新的并发名额。
-	totalConcurrent := monitor.GlobalStat.CountOtherSeats(seat)
-	if !license.ValidateConcurrentLimit(totalConcurrent) {
+	monitor.GlobalMonitor.ExpireDue()
+	if !license.ValidateConcurrentLimit(monitor.GlobalStat.CountOtherSeats(seat)) {
 		return nil, ErrConflict("maximum concurrent exceeded")
 	}
 
-	monitor.GlobalMonitor.HeartBeat(onlineKey, time.Second*60)
-	monitor.GlobalStat.AddOnlineNode(onlineKey)
+	// Publish only after a successful write. No reservation or prior deadline
+	// needs to be rolled back on cancellation or failure.
 	now := time.Now()
-	if err := global.DB.WithContext(ctx).Model(&model.Node{}).
-		Where("id = ?", node.ID).
+	result := global.DB.WithContext(ctx).Model(&model.Node{}).
+		Where("id = ? AND status = ?", node.ID, entity.NodeStatusNormal).
 		Updates(map[string]interface{}{
 			"last_seen_at": now,
 			"online_at":    gorm.Expr("COALESCE(online_at, ?)", now),
-		}).Error; err != nil {
-		return nil, WrapInternal("update node heartbeat failed", err)
+		})
+	if result.Error != nil {
+		return nil, WrapInternal("update node heartbeat failed", result.Error)
 	}
-
-	pendingControl, err := getPendingControlSummary(ctx, node.ID)
-	if err != nil {
-		return nil, err
+	if result.RowsAffected == 0 {
+		// MySQL may report zero changes for two writes in one timestamp tick.
+		var matched int64
+		if err := global.DB.WithContext(ctx).Model(&model.Node{}).
+			Where("id = ? AND status = ? AND last_seen_at >= ?", node.ID, entity.NodeStatusNormal, now.Truncate(time.Second)).
+			Count(&matched).Error; err != nil {
+			return nil, WrapInternal("verify node heartbeat failed", err)
+		}
+		if matched == 0 {
+			return nil, ErrConflict("node is no longer active")
+		}
 	}
-
-	return &HeartbeatResult{Online: true, PendingControl: pendingControl}, nil
+	monitor.GlobalMonitor.HeartBeat(seat.Key(), seatTimeout)
+	return node, nil
 }
 
 func getPendingControlSummary(ctx context.Context, nodeID uint) (*PendingControlSummary, error) {

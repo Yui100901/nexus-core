@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"nexus-core/global"
+	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 	"regexp"
 	"strings"
@@ -108,7 +109,7 @@ func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreat
 
 // RevokeLicense 吊销与审计同事务提交，保留任何已经提交的时长变更。
 func (s *LicenseService) RevokeLicense(ctx context.Context, licenseID uint) error {
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return releaseAfterCommit(ctx, licenseSeats(licenseID), func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).Where("id = ? AND status <> ?", licenseID, entity.StatusRevoked).
 			Updates(map[string]any{
 				"status":            entity.StatusRevoked,
@@ -216,7 +217,7 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 
 // RemoveBindings 移除许可证的所有绑定关系
 func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return releaseAfterCommit(ctx, licenseSeats(id), func(tx *gorm.DB) error {
 		var license model.License
 		err := tx.Where("id = ?", id).First(&license).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -238,7 +239,7 @@ func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
 
 // DeleteLicense 删除许可证
 func (s *LicenseService) DeleteLicense(ctx context.Context, id uint) error {
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return releaseAfterCommit(ctx, licenseSeats(id), func(tx *gorm.DB) error {
 		if err := tx.Where("license_id = ?", id).Delete(&model.NodeLicenseBinding{}).Error; err != nil {
 			return WrapInternal("delete license bindings failed", err)
 		}
@@ -321,7 +322,9 @@ func (s *LicenseService) ListLicenses(ctx context.Context, cmd ListLicensesComma
 
 // CleanInvalidLicense 删除所有过期的许可证，同时删除节点许可证绑定
 func (s *LicenseService) CleanInvalidLicense(ctx context.Context) error {
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	removed := make(map[uint]bool)
+	match := func(key *monitor.OnlineNodeKey) bool { return removed[key.LicenseID] }
+	return releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
 		var expiredLicenses []model.License
 
 		// 查询所有已过期或被吊销的许可证
@@ -339,6 +342,7 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context) error {
 		var ids []uint
 		for _, lic := range expiredLicenses {
 			ids = append(ids, lic.ID)
+			removed[lic.ID] = true
 		}
 
 		// 删除节点绑定关系
