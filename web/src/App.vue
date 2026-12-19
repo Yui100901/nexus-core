@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onUnmounted, ref } from 'vue';
 import { RouterLink, RouterView } from 'vue-router';
 import {
   Activity,
@@ -13,11 +13,12 @@ import {
   RefreshCw,
   Save,
 } from 'lucide-vue-next';
-import { getApiBase, setApiBase, api } from './api/client';
+import { activeApiBase, getApiBase, invalidateApiClient, setApiBase, api } from './api/client';
 import ToastHost from './components/ToastHost.vue';
 import { notifyError, notifySuccess } from './composables/useToast';
 
-const apiBase = ref(getApiBase());
+const apiBase = ref(activeApiBase);
+const switching = ref(false);
 const health = ref<'idle' | 'ok' | 'bad'>('idle');
 const healthMessage = ref('未检测');
 
@@ -31,10 +32,31 @@ const navItems = [
   { to: '/audit', label: '审计', icon: ClipboardList },
 ];
 
+function reloadIfChanged() {
+  if (switching.value || activeApiBase === getApiBase()) return;
+  switching.value = true;
+  invalidateApiClient();
+  // Start a fresh page so even previously captured callbacks and dialogs
+  // cannot reuse the new API address.
+  window.location.reload();
+}
+
+window.addEventListener('storage', reloadIfChanged);
+window.addEventListener('pageshow', reloadIfChanged);
+onUnmounted(() => {
+  window.removeEventListener('storage', reloadIfChanged);
+  window.removeEventListener('pageshow', reloadIfChanged);
+});
+
 function saveApiBase() {
+  reloadIfChanged();
+  if (switching.value) return;
   setApiBase(apiBase.value);
-  apiBase.value = getApiBase();
-  notifySuccess('API 地址已保存');
+  reloadIfChanged();
+  if (!switching.value) {
+    apiBase.value = activeApiBase;
+    notifySuccess('API 地址已保存');
+  }
 }
 
 async function checkHealth() {
@@ -53,7 +75,8 @@ checkHealth();
 </script>
 
 <template>
-  <div class="app-shell">
+  <p v-if="switching" role="status">正在切换 API 环境…</p>
+  <div v-else class="app-shell">
     <aside class="sidebar">
       <div class="brand">
         <Activity :size="24" />

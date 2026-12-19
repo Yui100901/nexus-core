@@ -21,6 +21,15 @@ export function getApiBase() {
   return localStorage.getItem(API_BASE_KEY) || DEFAULT_API_BASE;
 }
 
+// A page and all its pending callbacks belong to one environment. A change in
+// localStorage can invalidate the page, but must never retarget a request.
+export const activeApiBase = getApiBase();
+const requests = new AbortController();
+
+export function invalidateApiClient() {
+  requests.abort();
+}
+
 export function setApiBase(value: string) {
   const next = value.trim().replace(/\/+$/, '');
   localStorage.setItem(API_BASE_KEY, next || DEFAULT_API_BASE);
@@ -39,17 +48,23 @@ function withQuery(path: string, query?: Record<string, string | number | undefi
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  if (activeApiBase !== getApiBase()) {
+    throw new Error('API 地址已更改，请刷新页面');
+  }
+  requests.signal.throwIfAborted();
   const headers = new Headers(options.headers);
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(`${getApiBase()}${path}`, {
+  const response = await fetch(`${activeApiBase}${path}`, {
     ...options,
+    signal: requests.signal,
     headers,
   });
 
   const text = await response.text();
+  requests.signal.throwIfAborted();
   let payload: ApiResponse<T> | null = null;
   if (text) {
     try {

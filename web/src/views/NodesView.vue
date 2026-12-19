@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { Ban, Edit3, Link2, Play, Plus, PowerOff, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, X } from 'lucide-vue-next';
 import { api } from '../api/client';
 import type { ControlCommandData, NodeCapabilityData, NodeData } from '../api/types';
@@ -25,8 +25,10 @@ const editForm = reactive({ id: 0, device_code: '', metadata: '{}' });
 const bindingForm = reactive({ node_id: 0, license_id: 1 });
 const banForm = reactive({ node_id: 0, reason: '' });
 const forceOfflineForm = reactive({ node_id: 0, reason: '' });
-const commandPayloads = reactive<Record<number, string>>({});
-const commandResults = reactive<Record<number, ControlCommandData | undefined>>({});
+const commandPayloads = ref<Record<number, string>>({});
+const commandResults = ref<Record<number, ControlCommandData | undefined>>({});
+const pendingCommands = reactive(new Set<number>());
+let capabilityRevision = 0;
 const confirmDialog = reactive({
   open: false,
   title: '',
@@ -133,19 +135,39 @@ function defaultPayloadForCapability(capability: NodeCapabilityData) {
   return prettyJson(payload);
 }
 
-async function loadNodeCapabilities(nodeID: number) {
+// Invalidate in-flight capability, result and error handlers, including a
+// reopen of the same node. Node ID alone cannot distinguish those requests.
+function resetCapabilities() {
+  capabilityRevision++;
+  nodeCapabilities.value = [];
+  commandPayloads.value = {};
+  commandResults.value = {};
+  pendingCommands.clear();
+  serviceLoading.value = false;
+}
+
+onBeforeUnmount(resetCapabilities);
+
+async function loadNodeCapabilities() {
+  resetCapabilities();
+  const revision = capabilityRevision;
+  const nodeID = selected.value?.id;
+  if (!nodeDialogOpen.value || !nodeID) return;
   serviceLoading.value = true;
   try {
-    nodeCapabilities.value = await api.listNodeCapabilities({ node_id: nodeID, page: 1, page_size: 100 });
-    for (const capability of nodeCapabilities.value) {
-      if (!commandPayloads[capability.id]) {
-        commandPayloads[capability.id] = defaultPayloadForCapability(capability);
-      }
+    const capabilities = await api.listNodeCapabilities({ node_id: nodeID, page: 1, page_size: 100 });
+    if (revision !== capabilityRevision) return;
+    if (capabilities.some(item => item.node_id !== nodeID)) {
+      throw new Error('服务与当前节点不匹配，请刷新可用服务');
     }
+    for (const capability of capabilities) {
+      commandPayloads.value[capability.id] = defaultPayloadForCapability(capability);
+    }
+    nodeCapabilities.value = capabilities;
   } catch (err) {
-    notifyError(errorMessage(err, '加载节点服务失败'));
+    if (revision === capabilityRevision) notifyError(errorMessage(err, '加载节点服务失败'));
   } finally {
-    serviceLoading.value = false;
+    if (revision === capabilityRevision) serviceLoading.value = false;
   }
 }
 
@@ -162,11 +184,12 @@ function fillNodeForms(node: NodeData) {
 function openNodeDialog(node: NodeData) {
   fillNodeForms(node);
   nodeDialogOpen.value = true;
-  nodeCapabilities.value = [];
-  void loadNodeCapabilities(node.id);
+  void loadNodeCapabilities();
 }
 
 function closeNodeDialog() {
+  resetCapabilities();
+  selected.value = null;
   nodeDialogOpen.value = false;
 }
 
@@ -176,36 +199,46 @@ async function createNode() {
 }
 
 async function saveNode() {
+  const revision = capabilityRevision;
   const ok = await run(() => api.updateNode(editForm.id, { device_code: editForm.device_code || null, metadata: editForm.metadata }), true);
-  if (ok) closeNodeDialog();
+  if (ok && revision === capabilityRevision) closeNodeDialog();
 }
 
-async function invokeCapability(capability: NodeCapabilityData) {
+async function runCapability(capability: NodeCapabilityData, refresh = false) {
+  const revision = capabilityRevision;
+  const nodeID = selected.value?.id;
+  if (!nodeDialogOpen.value || !nodeID || editForm.id !== nodeID || capability.node_id !== nodeID
+    || !nodeCapabilities.value.includes(capability) || capability.status !== 1) {
+    notifyError('服务与当前节点不匹配，请刷新可用服务');
+    return;
+  }
+  const id = capability.id;
+  const last = commandResults.value[id];
+  if (pendingCommands.has(id) || (refresh && !last)) return;
+  pendingCommands.add(id);
   try {
-    const command = await api.createControlCommand({
-      node_id: capability.node_id,
-      service_identifier: capability.service_identifier,
-      payload: parseJson(commandPayloads[capability.id] || '{}'),
-    });
-    commandResults[capability.id] = command;
+    const command = refresh && last
+      ? await api.getControlCommand(last.id)
+      : await api.createControlCommand({
+        node_id: nodeID,
+        service_identifier: capability.service_identifier,
+        payload: parseJson(commandPayloads.value[id] || '{}'),
+      });
+    if (revision !== capabilityRevision) return;
+    if (command.node_id !== nodeID || command.service_identifier !== capability.service_identifier
+      || (refresh && command.id !== last?.id)) {
+      throw new Error('指令结果与当前服务不匹配，请刷新可用服务');
+    }
+    commandResults.value[id] = command;
     if (command.status === 4 || command.status === 5) {
       notifyError(command.error_message || `服务调用${controlCommandStatusLabel(command.status)}`);
     } else {
-      notifySuccess(`已调用 ${capability.service_identifier}`);
+      notifySuccess(refresh ? '指令状态已刷新' : `已调用 ${capability.service_identifier}`);
     }
   } catch (err) {
-    notifyError(errorMessage(err));
-  }
-}
-
-async function refreshCapabilityCommand(capability: NodeCapabilityData) {
-  const last = commandResults[capability.id];
-  if (!last) return;
-  try {
-    commandResults[capability.id] = await api.getControlCommand(last.id);
-    notifySuccess('指令状态已刷新');
-  } catch (err) {
-    notifyError(errorMessage(err));
+    if (revision === capabilityRevision) notifyError(errorMessage(err));
+  } finally {
+    if (revision === capabilityRevision) pendingCommands.delete(id);
   }
 }
 
@@ -344,7 +377,7 @@ onMounted(loadNodes);
         <div class="section-divider"></div>
         <div class="panel-head compact-head">
           <h2>可用服务</h2>
-          <button class="icon-button" type="button" title="刷新可用服务" @click="loadNodeCapabilities(editForm.id)">
+          <button class="icon-button" type="button" title="刷新可用服务" @click="loadNodeCapabilities()">
             <RefreshCw :size="16" />
           </button>
         </div>
@@ -381,10 +414,10 @@ onMounted(loadNodes);
             </div>
 
             <div class="button-row wrap">
-              <button class="primary-button" type="button" :disabled="capability.status !== 1" @click="invokeCapability(capability)">
+              <button class="primary-button" type="button" :disabled="capability.status !== 1 || pendingCommands.has(capability.id)" @click="runCapability(capability)">
                 <Play :size="16" /> 调用服务
               </button>
-              <button class="secondary-button" type="button" :disabled="!commandResults[capability.id]" @click="refreshCapabilityCommand(capability)">
+              <button class="secondary-button" type="button" :disabled="!commandResults[capability.id] || pendingCommands.has(capability.id)" @click="runCapability(capability, true)">
                 <RefreshCw :size="16" /> 刷新结果
               </button>
             </div>
