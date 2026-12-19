@@ -454,7 +454,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\release-validate.ps1 -Port 18
 powershell -ExecutionPolicy Bypass -File .\scripts\release-validate.ps1 -Port 18081 -MqttBrokerUrl tcp://127.0.0.1:1883
 ```
 
-当前脚本会把 broker 配置注入临时服务；真实发布/订阅内容验收仍需要外部 MQTT 订阅端配合。
+该参数用于验证服务能否按指定配置启动。要完整验证指令发布、节点回执、心跳待办与断线恢复，请使用[独立的 Mosquitto 集成测试](docs/mqtt-integration.md)。测试会自动启动本机 Broker 和两个订阅端。
+
+```sh
+NEXUS_MQTT_INTEGRATION=1 go test -mod=readonly -count=1 -timeout=60s -v -run '^TestMQTTBrokerEndToEnd$' ./api
+```
 
 ## 节点控制接口示例
 

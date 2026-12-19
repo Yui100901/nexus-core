@@ -55,7 +55,7 @@ curl -H "Authorization: Bearer $NEXUS_NODE_TOKEN" -X POST http://localhost:8080/
 
 ### MQTT 节点
 
-MQTT 协议下，`endpoint` 表示服务端发布命令的 topic。服务端需要在 `config-dev.yml` 中配置 `mqtt.broker_url`。
+MQTT 协议下，`endpoint` 表示服务端发布命令的 topic。服务端需要在 `config-dev.yml` 中配置 `mqtt.broker_url`。完整的发布、订阅、心跳和回执验证见 [Mosquitto 集成测试](mqtt-integration.md)。
 
 ```bash
 curl -H "Authorization: Bearer $NEXUS_NODE_TOKEN" -X POST http://localhost:8080/node-capabilities \

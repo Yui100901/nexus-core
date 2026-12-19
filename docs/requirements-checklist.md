@@ -30,10 +30,9 @@
   - 已新增 `scripts/release-validate.ps1`，覆盖全量测试、Race、构建、临时服务、Swagger、Demo、协议转换、重启恢复和 SQLite 演练。
 - [x] 在支持 cgo 的环境执行 Race 检测。
   - 已通过：`CGO_ENABLED=1 go test -race -count=1 ./...`。
-- [~] 真实 MQTT broker 联调。
-  - 当前测试使用 fake publisher 验证消息结构和状态流转。
-  - 当前环境未安装 MQTT broker、Docker 或 Podman，脚本已提供 `-MqttBrokerUrl` 参数用于接入真实 broker 后做配置冒烟。
-  - 仍需在具备 broker 的环境补充真实发布/订阅验收。
+- [x] 真实 MQTT Broker 联调。
+  - [Mosquitto 集成测试](mqtt-integration.md)覆盖两类服务、订阅确认与隔离、QoS 1、心跳待办、重复回执、鉴权失败和 Broker 重启恢复。
+  - 默认 Go 测试保留模拟发布器用例。发布脚本的 `-MqttBrokerUrl` 参数用于服务启动配置冒烟。
 - [x] Swagger UI 验证。
   - 已验证 `/swagger/index.html` 可访问，`/swagger/doc.json` 包含 `Nexus Core API` 和 `/access/register` 等接口。
 - [x] 长时间运行与重启恢复验证。
@@ -57,16 +56,15 @@
 - [x] License 操作审计日志写入。
 - [x] 节点操作审计日志写入。
 - [x] 提供审计日志查询接口。
-- [~] 内存在线状态监控。
-  - 已支持运行期在线统计。
-  - 服务重启后在线状态仍依赖下一次心跳恢复。
-- [~] License 并发统计。
-  - 已使用内存在线状态做并发限制和统计。
-  - 仍需考虑多实例部署下的共享状态。
+- [x] 内存在线状态监控。
+  - 单进程按授权到期时间与心跳时限中更早的时间释放席位。
+- [x] License 并发统计。
+  - [数据库共享席位](seats.md)支持多进程原子申请、跨实例刷新和统一汇总。所有实例都需启用数据库模式。
 - [ ] 节点离线事件持久化。
 - [ ] License 超并发事件记录。
 - [ ] 无效访问事件记录。
-- [ ] 服务重启后的在线状态恢复策略。
+- [x] 服务重启后的在线状态恢复策略。
+  - 内存模式等待下一次成功心跳，数据库模式沿用未失效的席位。
 - [x] 监控与审计接口示例文档。
 
 ## 2. 已完成归档
