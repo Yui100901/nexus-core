@@ -38,7 +38,7 @@ async def mock_page(ctx, page, handler, control=True):
                 return await route.fulfill(path=file)
             return await route.abort()
         headers = {'Access-Control-Allow-Origin': UI,
-                   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+                   'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
                    'Access-Control-Allow-Headers': 'content-type, authorization'}
         if req.method == 'OPTIONS':
             return await route.fulfill(status=204, headers=headers)
@@ -207,6 +207,114 @@ async def check_license_patch(ctx):
             await button(dialog, '保存修改').click()
         await expect(dialog).to_have_count(0)
     assert changes == [{'remark': 'only this note'}, {'max_concurrent': 0}]
+
+
+async def check_license_archive(ctx):
+    writes = []
+
+    async def handler(req, url):
+        if url.path == '/licenses':
+            return []
+        if url.path == '/license-cleanups/preview':
+            body = req.post_data_json
+            writes.append(body)
+            return {**body, 'expired': 2, 'revoked': int(body['include_revoked']), 'deferred': 0,
+                    'preview_id': str(len(writes)), 'expires_at': '2026-01-09T12:00:00Z'}
+        if url.path == '/license-cleanups/invalid':
+            writes.append((req.method, req.post_data_json))
+            return {'processed': 2, 'skipped': 1, 'failed': 0}
+        if url.path == '/license-cleanups/archived':
+            return [{'id': 23, 'product_id': 7, 'license_key_hint': '****abcd', 'status': 2,
+                     'archived_at': '2026-01-01T00:00:00Z'}]
+        if url.path == '/license-cleanups/archived/23/renewals':
+            return [{'operation_id': 'renew-23', 'extra_hours': 12}]
+        if url.path == '/audit-logs' and parse_qs(url.query)['resource_id'] == ['23']:
+            return [{'resource_id': 23, 'action': 'clean_invalid'}]
+        return {}
+
+    p = await mock_page(ctx, '/licenses', handler)
+    await login(p)
+    await button(p, '批量归档授权').click()
+    await p.get_by_label('归档产品 ID').fill('7')
+    await p.get_by_label('截止时间（本地）').fill('2026-01-02T08:00')
+    await button(p, '预览归档').click()
+    confirm = button(p, '确认归档本批')
+    await expect(confirm).to_be_disabled()
+    assert writes == [{'product_id': 7, 'cutoff': '2026-01-02T00:00:00.000Z',
+                       'all_products': False, 'include_revoked': False}]
+    await p.get_by_label('我确认归档后').check()
+    await expect(confirm).to_be_enabled()
+    await p.get_by_label('跨全部产品').check()
+    await expect(confirm).to_have_count(0)
+    await p.get_by_label('纳入已吊销授权').check()
+    await button(p, '预览归档').click()
+    await expect(p.get_by_text('本批已过期 2 条，已吊销 1 条', exact=False)).to_be_visible()
+    await expect(confirm).to_be_disabled()
+    await p.get_by_label('我确认归档后').check()
+    await confirm.click()
+    await expect(p.get_by_text('已归档 2 条，跳过 1 条，失败 0 条')).to_be_visible()
+    assert writes[1:] == [{'cutoff': '2026-01-02T00:00:00.000Z', 'all_products': True, 'include_revoked': True},
+                          ('DELETE', {'preview_id': '2', 'confirm': True})]
+    await button(p, '历史授权').click()
+    await expect(p.get_by_text('****abcd')).to_be_visible()
+    await button(p, '续期记录').click()
+    await expect(p.locator('.archive pre')).to_contain_text('renew-23')
+    await button(p.locator('.archive'), '审计日志').click()
+    await expect(p.locator('.archive pre')).to_contain_text('clean_invalid')
+
+
+async def check_service_scope(ctx):
+    writes = []
+    scope = {'license_id': 7, 'product_id': 10, 'legacy': True,
+             'mode': 'all', 'service_identifiers': []}
+    services = [
+        {'identifier': 'sync', 'name': '同步', 'product_id': None, 'status': 1},
+        {'identifier': 'ping', 'name': '检测', 'product_id': 10, 'status': 1},
+        {'identifier': 'old', 'name': '停用服务', 'product_id': 10, 'status': 2},
+    ]
+
+    async def handler(req, url):
+        if url.path == '/licenses':
+            return [{'id': 7, 'product_id': 10, 'status': 1, 'feature_mask': 'client-only'}]
+        if url.path == '/licenses/7/service-scope':
+            assert req.headers.get('authorization') == 'Bearer test-admin'
+            if req.method == 'PUT':
+                writes.append(req.post_data_json)
+                if len(writes) == 1:
+                    return 403
+                scope.update(writes[-1], legacy=False)
+            return {**scope, 'services': [
+                {**item, 'allowed': item['status'] == 1 and (
+                    scope['mode'] == 'all' or item['identifier'] in scope['service_identifiers'])}
+                for item in services]}
+        return {}
+
+    p = await mock_page(ctx, '/licenses', handler)
+    await login(p)
+    await button(p, '远控范围').click()
+    dialog = p.get_by_role('dialog')
+    current = dialog.get_by_role('status')
+    await expect(current).to_contain_text('当前允许全部 · 允许 2 项')
+    await dialog.get_by_label('范围模式').select_option('allowlist')
+    await expect(dialog.get_by_label('停用服务')).to_be_disabled()
+    await dialog.get_by_label('同步').check()
+    await button(dialog, '保存范围').click()
+    await expect(dialog.get_by_role('alert')).to_be_visible()
+    await expect(current).to_contain_text('当前允许全部')
+    await button(dialog, '保存范围').click()
+    await expect(current).to_contain_text('当前指定服务 · 允许 1 项')
+    await button(dialog, '关闭窗口').click()
+    await button(p, '远控范围').click()
+    await expect(dialog.get_by_label('同步')).to_be_checked()
+    await dialog.get_by_label('同步').uncheck()
+    await expect(dialog).to_contain_text('保存后将禁止所有远控服务')
+    await button(dialog, '保存范围').click()
+    await expect(current).to_contain_text('当前全部禁止 · 允许 0 项')
+    await dialog.get_by_label('范围模式').select_option('all')
+    await button(dialog, '保存范围').click()
+    await expect(current).to_contain_text('当前允许全部 · 允许 2 项')
+    assert writes == [{'mode': 'allowlist', 'service_identifiers': ['sync']}] * 2 + [
+        {'mode': 'none', 'service_identifiers': []}, {'mode': 'all', 'service_identifiers': []}]
 
 
 async def check_release_plan(ctx):
@@ -535,6 +643,8 @@ async def check_auth(ctx):
 
     async def handler(req, url):
         calls.append((url.path, req.headers.get('authorization')))
+        if url.path == '/licenses':
+            return [{'id': 11, 'product_id': 1, 'status': 1}]
         if url.path == '/health':
             return {'status': 'ok'}
         if url.path == '/nodes':
@@ -559,6 +669,9 @@ async def check_auth(ctx):
     await expect(p.locator('.modal-head h2')).to_contain_text('#11')
     await expect(p.get_by_title('刷新可用服务')).to_have_count(0)
     await p.get_by_title('关闭', exact=True).click()
+    await p.goto(UI + '/licenses')
+    await expect(button(p, '编辑')).to_be_visible()
+    await expect(button(p, '远控范围')).to_have_count(0)
     await p.goto(UI + '/control')
     await expect(p.get_by_text('节点控制未启用')).to_be_visible()
     await p.goto(UI + '/nodes')
@@ -574,7 +687,7 @@ async def check_auth(ctx):
     await expect(token).to_be_visible()
     assert not await p.evaluate('sessionStorage.getItem("nexus-core-admin-session")')
     assert ('/nodes', 'Bearer test-admin') in calls
-    assert set(calls) == {('/health', None), ('/nodes', 'Bearer test-admin')}
+    assert set(calls) == {('/health', None), ('/nodes', 'Bearer test-admin'), ('/licenses', 'Bearer test-admin')}
 
 
 async def check_device_credentials(ctx):
@@ -584,6 +697,8 @@ async def check_device_credentials(ctx):
         calls.append((req.method, url.path, req.headers.get('authorization')))
         if url.path == '/health':
             return {'status': 'ok'}
+        if url.path == '/control-commands' and req.method == 'POST':
+            return {'id': 42, 'receipt_pending': True, 'status': 1}
         if url.path == '/access/register':
             return {'node_id': 11, 'node_token': 'device-private', 'feature_mask': 'tier.pro'}
         if url.path == '/access/heartbeat':
@@ -600,8 +715,12 @@ async def check_device_credentials(ctx):
         await button(p, '保存能力').click()
     await expect(token).to_have_value('')
     await button(p, '指令').click()
+    await button(p, '下发指令').click()
+    await button(p, '下发').click()
+    await expect(p.get_by_role('alert')).to_contain_text('指令 #42 已派发，回执待确认')
+    await button(p, '填写回执').click()
     await token.fill('device-private')
-    async with p.expect_response(BASE + '/control-commands/1/complete'):
+    async with p.expect_response(BASE + '/control-commands/42/complete'):
         await button(p, '提交回执').click()
     await expect(token).to_have_value('')
     await p.goto(UI + '/access-lab')
@@ -624,7 +743,8 @@ async def check_device_credentials(ctx):
     assert 'device-private' not in await p.evaluate('JSON.stringify([localStorage, sessionStorage])')
     assert [(path, auth) for method, path, auth in calls if method == 'POST'] == [
         ('/node-capabilities', 'Bearer device-private'),
-        ('/control-commands/1/complete', 'Bearer device-private'),
+        ('/control-commands', 'Bearer test-admin'),
+        ('/control-commands/42/complete', 'Bearer device-private'),
         ('/access/register', None), ('/access/heartbeat', None),
     ]
     assert all(auth == (None if path == '/health' else 'Bearer test-admin')
@@ -637,8 +757,9 @@ async def main():
     args = parser.parse_args()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium)
-        for test in (check_environment, check_initial_features, check_license_patch, check_nodes, check_node_status,
-                     check_auth, check_device_credentials, check_release_plan, check_product_status):
+        for test in (check_environment, check_initial_features, check_license_patch, check_license_archive,
+                     check_nodes, check_node_status, check_auth, check_device_credentials,
+                     check_release_plan, check_product_status, check_service_scope):
             ctx = await browser.new_context(offline=True, service_workers='block', timezone_id='Asia/Shanghai',
                                             viewport={'width': 1600, 'height': 1100})
             ctx.set_default_timeout(5000)

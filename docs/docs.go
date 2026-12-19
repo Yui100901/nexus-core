@@ -222,6 +222,76 @@ const docTemplate = `{
             }
         },
         "/control-commands": {
+            "get": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "control-commands"
+                ],
+                "summary": "List control commands",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Node ID",
+                        "name": "node_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Service identifier fuzzy filter",
+                        "name": "service_identifier",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Command status",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page Size",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Limit",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            },
             "post": {
                 "consumes": [
                     "application/json"
@@ -247,6 +317,12 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "202": {
+                        "description": "Dispatched with data.receipt_pending=true. Retry only the receipt using data.id.",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
@@ -359,7 +435,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "Stored receipt or identical terminal receipt",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
@@ -370,8 +446,20 @@ const docTemplate = `{
                             "$ref": "#/definitions/api.CommonResponse"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflicting terminal receipt",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
@@ -718,6 +806,7 @@ const docTemplate = `{
         },
         "/license-cleanups/invalid": {
             "delete": {
+                "description": "Confirm a preview from POST /license-cleanups/preview. Rechecks scope and skips changed records. Archives are read-only. Neither renewal nor restoration is possible. Issue a new key and register again.",
                 "consumes": [
                     "application/json"
                 ],
@@ -727,10 +816,45 @@ const docTemplate = `{
                 "tags": [
                     "licenses"
                 ],
-                "summary": "Delete expired licenses",
+                "summary": "Archive previewed expired and opted-in revoked licenses",
+                "parameters": [
+                    {
+                        "description": "preview_id and confirm=true",
+                        "name": "confirmation",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/service.LicenseCleanupCommand"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.LicenseCleanupResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
@@ -738,7 +862,19 @@ const docTemplate = `{
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/api.CommonResponse"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.LicenseCleanupResult"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     }
                 }
@@ -1047,7 +1183,7 @@ const docTemplate = `{
                 "tags": [
                     "licenses"
                 ],
-                "summary": "Delete expired licenses",
+                "summary": "Archive one license and remove its bindings",
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -2825,6 +2961,425 @@ const docTemplate = `{
                     }
                 }
             }
+        },
+        "/license-cleanups/archived": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "licenses"
+                ],
+                "summary": "List archived licenses by original ID",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Original license ID",
+                        "name": "license_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/service.ArchivedLicense"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/license-cleanups/archived/{id}/renewals": {
+            "get": {
+                "description": "For audit events including renewals without operation_id use GET /audit-logs with resource_type=license and the original resource_id.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "licenses"
+                ],
+                "summary": "List archived renewal operations by license ID",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Original license ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/service.ArchivedLicenseRenewal"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/license-cleanups/preview": {
+            "post": {
+                "description": "Choose product_id or explicitly opt in to all_products. Uses expiry or, for revoked licenses, last update strictly before cutoff. Revoked licenses are excluded by default. Up to 500 licenses per batch. Preview expires in 15 minutes.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "licenses"
+                ],
+                "summary": "Preview expired licenses and optionally revoked licenses before a cutoff",
+                "parameters": [
+                    {
+                        "description": "Scope and RFC3339 cutoff",
+                        "name": "options",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/service.LicenseCleanupOptions"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.LicenseCleanupPreview"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/license/cleanInvalidLicense": {
+            "post": {
+                "description": "Confirm a preview from POST /license-cleanups/preview. Rechecks scope and skips changed records. Archives are read-only. Neither renewal nor restoration is possible. Issue a new key and register again.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "licenses"
+                ],
+                "summary": "Archive previewed expired and opted-in revoked licenses",
+                "parameters": [
+                    {
+                        "description": "preview_id and confirm=true",
+                        "name": "confirmation",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/service.LicenseCleanupCommand"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.LicenseCleanupResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.LicenseCleanupResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/licenses/{id}/service-scope": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "licenses"
+                ],
+                "summary": "Get license control service scope (admin only)",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "License ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.LicenseServiceScopeData"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "An empty allowlist becomes none. Only explicit all removes restrictions.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "licenses"
+                ],
+                "summary": "Replace license control service scope (admin only)",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "License ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Control service selection",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/service.ServiceScopeSelection"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.LicenseServiceScopeData"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -3452,58 +4007,6 @@ const docTemplate = `{
                 }
             }
         },
-        "entity.Product": {
-            "type": "object",
-            "properties": {
-                "description": {
-                    "description": "产品详细描述",
-                    "type": "string"
-                },
-                "id": {
-                    "description": "产品唯一标识符",
-                    "type": "integer"
-                },
-                "minSupportedVersionID": {
-                    "description": "最低支持的版本ID，用于版本兼容性检查，按时间，在此之前发布的版本将无法使用",
-                    "type": "integer"
-                },
-                "name": {
-                    "description": "产品名称，具有唯一性",
-                    "type": "string"
-                },
-                "versionList": {
-                    "description": "产品版本列表",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/entity.Version"
-                    }
-                }
-            }
-        },
-        "entity.Version": {
-            "type": "object",
-            "properties": {
-                "description": {
-                    "description": "版本详细说明",
-                    "type": "string"
-                },
-                "id": {
-                    "type": "integer"
-                },
-                "releaseDate": {
-                    "description": "版本发布时间",
-                    "type": "string"
-                },
-                "status": {
-                    "description": "版本状态，用于标识版本是否可用",
-                    "type": "integer"
-                },
-                "versionCode": {
-                    "description": "版本号，遵循语义化版本规范",
-                    "type": "string"
-                }
-            }
-        },
         "dto.LicenseData": {
             "type": "object",
             "properties": {
@@ -3623,6 +4126,227 @@ const docTemplate = `{
                 },
                 "version_code": {
                     "type": "string"
+                }
+            }
+        },
+        "entity.LicenseStatus": {
+            "type": "integer",
+            "enum": [
+                0,
+                1,
+                2,
+                3
+            ],
+            "x-enum-comments": {
+                "StatusActive": "1 已激活",
+                "StatusExpired": "2 已过期",
+                "StatusInactive": "0 未激活",
+                "StatusRevoked": "3 已吊销"
+            },
+            "x-enum-descriptions": [
+                "0 未激活",
+                "1 已激活",
+                "2 已过期",
+                "3 已吊销"
+            ],
+            "x-enum-varnames": [
+                "StatusInactive",
+                "StatusActive",
+                "StatusExpired",
+                "StatusRevoked"
+            ]
+        },
+        "service.ArchivedLicense": {
+            "type": "object",
+            "properties": {
+                "archived_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "license_key_hint": {
+                    "type": "string"
+                },
+                "product_id": {
+                    "type": "integer"
+                },
+                "status": {
+                    "$ref": "#/definitions/entity.LicenseStatus"
+                }
+            }
+        },
+        "service.ArchivedLicenseRenewal": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "extra_hours": {
+                    "type": "integer"
+                },
+                "operation_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "service.LicenseCleanupCommand": {
+            "type": "object",
+            "required": [
+                "confirm",
+                "preview_id"
+            ],
+            "properties": {
+                "confirm": {
+                    "type": "boolean"
+                },
+                "preview_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "service.LicenseCleanupOptions": {
+            "type": "object",
+            "required": [
+                "cutoff"
+            ],
+            "properties": {
+                "all_products": {
+                    "type": "boolean"
+                },
+                "cutoff": {
+                    "type": "string"
+                },
+                "include_revoked": {
+                    "type": "boolean"
+                },
+                "product_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "service.LicenseCleanupPreview": {
+            "type": "object",
+            "required": [
+                "cutoff"
+            ],
+            "properties": {
+                "all_products": {
+                    "type": "boolean"
+                },
+                "cutoff": {
+                    "type": "string"
+                },
+                "deferred": {
+                    "description": "Eligible beyond this batch",
+                    "type": "integer"
+                },
+                "expired": {
+                    "description": "Selected expired licenses",
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "include_revoked": {
+                    "type": "boolean"
+                },
+                "preview_id": {
+                    "type": "string"
+                },
+                "product_id": {
+                    "type": "integer"
+                },
+                "revoked": {
+                    "description": "Selected revoked licenses",
+                    "type": "integer"
+                }
+            }
+        },
+        "service.LicenseCleanupResult": {
+            "type": "object",
+            "properties": {
+                "failed": {
+                    "type": "integer"
+                },
+                "processed": {
+                    "type": "integer"
+                },
+                "skipped": {
+                    "type": "integer"
+                }
+            }
+        },
+        "service.LicenseServiceScopeData": {
+            "type": "object",
+            "properties": {
+                "legacy": {
+                    "type": "boolean"
+                },
+                "license_id": {
+                    "type": "integer"
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "all",
+                        "allowlist",
+                        "none"
+                    ]
+                },
+                "product_id": {
+                    "type": "integer"
+                },
+                "service_identifiers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "services": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/service.ServiceScopeOption"
+                    }
+                }
+            }
+        },
+        "service.ServiceScopeOption": {
+            "type": "object",
+            "properties": {
+                "allowed": {
+                    "type": "boolean"
+                },
+                "identifier": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "product_id": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "integer"
+                }
+            }
+        },
+        "service.ServiceScopeSelection": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "all",
+                        "allowlist",
+                        "none"
+                    ]
+                },
+                "service_identifiers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         }

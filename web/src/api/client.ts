@@ -1,14 +1,19 @@
 import { ref } from 'vue';
 import type {
   ApiResponse,
+  ArchivedLicense,
   AuditLog,
   ControlCommandData,
   ControlServiceData,
   HeartbeatResult,
   IssuedLicenseData,
+  LicenseCleanupOptions,
+  LicenseCleanupPreview,
   LicenseData,
   LicenseIssue,
   LicensePatch,
+  LicenseServiceScopeData,
+  ServiceScopeSelection,
   NodeCapabilityData,
   NodeData,
   NodeHeartbeat,
@@ -206,6 +211,9 @@ export const api = {
     return rows.map(({ license_key: _, ...row }: LicenseData & { license_key?: string }) => row);
   },
   getLicense: (id: number) => request<LicenseData>(`/licenses/${id}`),
+  getLicenseServiceScope: (id: number) => request<LicenseServiceScopeData>(`/licenses/${id}/service-scope`),
+  replaceLicenseServiceScope: (id: number, selection: ServiceScopeSelection) =>
+    request<LicenseServiceScopeData>(`/licenses/${id}/service-scope`, { method: 'PUT', ...jsonBody(selection) }),
   getLicenseByKey: (key: string) => request<LicenseData>('/licenses/lookup', { method: 'POST', ...jsonBody({ license_key: key }) }),
   updateLicense: (id: number, data: LicensePatch) =>
     request<string>(`/licenses/${id}`, { method: 'PATCH', ...jsonBody(data) }),
@@ -215,7 +223,18 @@ export const api = {
   restoreLicense: (id: number) => request<LicenseData>(`/licenses/${id}/restore`, { method: 'POST' }),
   deleteLicense: (id: number) => request<string>(`/licenses/${id}`, { method: 'DELETE' }),
   cleanLicenseBindings: (id: number) => request<string>(`/licenses/${id}/bindings`, { method: 'DELETE' }),
-  cleanInvalidLicenses: () => request<void>('/license-cleanups/invalid', { method: 'DELETE' }),
+  previewLicenseCleanup: (data: LicenseCleanupOptions) =>
+    request<LicenseCleanupPreview>('/license-cleanups/preview', { method: 'POST', ...jsonBody(data) }),
+  cleanInvalidLicenses: (preview_id: string) =>
+    request<{ processed: number; skipped: number; failed: number }>('/license-cleanups/invalid', {
+      method: 'DELETE', ...jsonBody({ preview_id, confirm: true }),
+    }),
+  archivedLicenses: (query: { license_id?: number; page: number; page_size: number }) =>
+    request<ArchivedLicense[]>(withQuery('/license-cleanups/archived', query)),
+  archivedRenewals: (id: number, page: number, page_size: number) =>
+    request<Array<{ operation_id: string; extra_hours: number; created_at: string }>>(
+      withQuery(`/license-cleanups/archived/${id}/renewals`, { page, page_size })),
+
 
   createNode: (data: { device_code: string; metadata?: string | null }) =>
     request<NodeData>('/nodes', { method: 'POST', ...jsonBody(data) }),

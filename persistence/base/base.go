@@ -97,6 +97,7 @@ func AutoMigrate(db *gorm.DB) {
 	if err := db.AutoMigrate(
 		&model.License{},
 		&model.LicenseRenewal{},
+		&model.LicenseCleanupPreview{},
 		&model.LicenseProductScope{},
 		&model.LicenseServiceScope{},
 		&model.Product{},

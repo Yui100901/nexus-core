@@ -31,7 +31,7 @@ func authorizeRequests() gin.HandlerFunc {
 			return
 		}
 		isAdmin := admin != "" && subtle.ConstantTimeCompare([]byte(admin), []byte(token)) == 1
-		control := strings.HasPrefix(path, "/control-") || strings.HasPrefix(path, "/node-capabilities") || strings.HasPrefix(path, "/node-control/")
+		control := path == "/licenses/:id/service-scope" || strings.HasPrefix(path, "/control-") || strings.HasPrefix(path, "/node-capabilities") || strings.HasPrefix(path, "/node-control/")
 		if control && !service.ControlEnabled() {
 			c.Abort()
 			Forbidden(c, "remote control is disabled")

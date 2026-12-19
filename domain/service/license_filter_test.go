@@ -133,7 +133,7 @@ func TestLicenseCleanupUsesActualExpiry(t *testing.T) {
 	if err := f.db.Model(&model.License{}).Where("id = ?", f.license.ID).Update("expired_at", future).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.licenseService.CleanInvalidLicense(f.ctx); err != nil {
+	if err := cleanupForTest(t, f); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.beat("device"); err != nil {

@@ -14,6 +14,8 @@ const error = ref('');
 const showCreateService = ref(false);
 const showCreateCapability = ref(false);
 const showCreateCommand = ref(false);
+const dispatching = ref(false);
+const pendingReceipts = reactive(new Set<number>());
 const serviceEditDialogOpen = ref(false);
 
 const services = ref<ControlServiceData[]>([]);
@@ -87,6 +89,25 @@ function reportCapability() {
   }, token), loadCapabilities);
 }
 
+async function createCommand() {
+  if (dispatching.value) return;
+  dispatching.value = true;
+  try {
+    const command = await api.createControlCommand({ ...commandForm, payload: parseJson(commandForm.payload) });
+    showCreateCommand.value = false;
+    if (command.receipt_pending) {
+      pendingReceipts.add(command.id);
+    } else {
+      notifySuccess(`指令 #${command.id} 已创建`);
+    }
+    await loadCommands();
+  } catch (err) {
+    notifyError(errorMessage(err));
+  } finally {
+    dispatching.value = false;
+  }
+}
+
 function completeCommand() {
   const token = receiptToken.value;
   receiptToken.value = '';
@@ -157,6 +178,9 @@ async function loadCommands() {
   error.value = '';
   try {
     commands.value = await api.listControlCommands(commandQuery);
+    for (const command of commands.value) {
+      if (command.status >= 2) pendingReceipts.delete(command.id);
+    }
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载指令失败';
   }
@@ -357,14 +381,19 @@ onMounted(() => {
         <button class="primary-button" type="button" @click="showCreateCommand = !showCreateCommand"><Plus :size="16" /> 下发指令</button>
       </div>
 
-      <form v-if="showCreateCommand" class="panel form-panel drawer-panel" @submit.prevent="run(() => api.createControlCommand({ node_id: commandForm.node_id, service_identifier: commandForm.service_identifier, payload: parseJson(commandForm.payload) }), loadCommands)">
+      <div v-for="id in pendingReceipts" :key="id" class="alert bad" role="alert">
+        指令 #{{ id }} 已派发，回执待确认。请核对节点权限及实际执行结果，只重试回执，避免重复下发。
+        <button class="secondary-button" type="button" @click="completeForm.id = id">填写回执</button>
+        <button class="secondary-button" type="button" @click="pendingReceipts.delete(id)">关闭提示</button>
+      </div>
+      <form v-if="showCreateCommand" class="panel form-panel drawer-panel" @submit.prevent="createCommand">
         <h2>创建并下发控制指令</h2>
         <div class="grid two compact">
           <label>节点 ID<input v-model.number="commandForm.node_id" type="number" min="1" required /></label>
           <label>服务标识<input v-model="commandForm.service_identifier" required /></label>
         </div>
         <JsonEditor v-model="commandForm.payload" />
-        <button class="primary-button" type="submit"><Play :size="16" /> 下发</button>
+        <button class="primary-button" type="submit" :disabled="dispatching"><Play :size="16" /> 下发</button>
       </form>
 
       <section class="panel">

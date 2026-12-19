@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue';
 import { Copy, Edit3, KeyRound, Plus, RefreshCw, Save, Trash2, X } from 'lucide-vue-next';
-import { api } from '../api/client';
+import { api, controlEnabled } from '../api/client';
+import LicenseServiceScope from '../components/LicenseServiceScope.vue';
 import type { IssuedLicenseData, LicenseData, LicensePatch } from '../api/types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
+import LicenseArchive from '../components/LicenseArchive.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import { errorMessage, notifyError, notifySuccess } from '../composables/useToast';
 import { formatDate, licenseStatusLabel, statusTone } from '../utils/status';
@@ -12,6 +14,7 @@ const loading = ref(false);
 const error = ref('');
 const licenses = ref<LicenseData[]>([]);
 const selected = ref<LicenseData | null>(null);
+const scopeLicenseId = ref<number | null>(null);
 const showCreate = ref(false);
 const issuing = ref(false);
 const issued = ref<Array<Pick<IssuedLicenseData, 'id' | 'license_key' | 'feature_mask'>>>([]);
@@ -170,10 +173,6 @@ function confirmCleanLicenseBindings(id: number) {
   askConfirm('清理绑定', `确认清理 License #${id} 的绑定关系？`, '确认清理', () => api.cleanLicenseBindings(id));
 }
 
-function confirmCleanInvalidLicenses() {
-  askConfirm('清理无效 License', '确认清理所有无效或过期 License？该操作不可撤销。', '确认清理', () => api.cleanInvalidLicenses());
-}
-
 onMounted(() => {
   window.addEventListener('pagehide', clearIssued);
   void loadLicenses();
@@ -228,6 +227,8 @@ onUnmounted(() => {
       </form>
     </div>
 
+    <LicenseArchive @archived="loadLicenses" />
+
     <section class="panel license-list">
       <div class="panel-head">
         <h2>License 列表</h2>
@@ -280,6 +281,7 @@ onUnmounted(() => {
             <td>
               <div class="button-row wrap">
                 <button class="secondary-button" type="button" @click="openLicenseDialog(license)"><Edit3 :size="15" /> 编辑</button>
+                <button v-if="controlEnabled" class="secondary-button" type="button" @click="scopeLicenseId = license.id">远控范围</button>
                 <button class="danger-button" type="button" @click="confirmRevokeLicense(license)">吊销</button>
                 <button class="secondary-button" type="button" @click="run(() => api.restoreLicense(license.id), true)">恢复</button>
                 <button class="danger-button" type="button" @click="confirmDeleteLicense(license)"><Trash2 :size="15" /> 删除</button>
@@ -322,7 +324,7 @@ onUnmounted(() => {
           <label>最大节点<input v-model.number="editForm.max_nodes" type="number" min="0" required /></label>
           <label>最大并发<input v-model.number="editForm.max_concurrent" type="number" min="0" required /></label>
         </div>
-        <label>功能掩码<input v-model="editForm.feature_mask" placeholder="control" /></label>
+        <label>客户端功能掩码<input v-model="editForm.feature_mask" placeholder="不影响远控服务范围" /></label>
         <label>备注<input v-model="editForm.remark" /></label>
 
         <div class="section-divider"></div>
@@ -332,11 +334,16 @@ onUnmounted(() => {
           <button class="primary-button" type="submit"><Save :size="16" /> 保存修改</button>
           <button class="primary-button" type="button" @click="run(() => api.renewLicense(renewForm.id, renewForm.extra_hours), true)">续期</button>
           <button class="danger-button" type="button" @click="confirmCleanLicenseBindings(renewForm.id)">清理绑定</button>
-          <button class="danger-button" type="button" @click="confirmCleanInvalidLicenses">清理无效 License</button>
         </div>
       </form>
     </div>
 
+    <LicenseServiceScope
+      v-if="controlEnabled && scopeLicenseId"
+      :key="scopeLicenseId"
+      :license-id="scopeLicenseId"
+      @close="scopeLicenseId = null"
+    />
     <ConfirmDialog
       :open="confirmDialog.open"
       :title="confirmDialog.title"

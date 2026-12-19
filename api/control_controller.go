@@ -270,6 +270,7 @@ func (c *ControlController) ListNodeCapabilities(ctx *gin.Context) {
 // @Produce json
 // @Param body body dto.CreateControlCommand true "Create Control Command"
 // @Success 200 {object} api.CommonResponse
+// @Success 202 {object} api.CommonResponse "Dispatched with data.receipt_pending=true. Retry only the receipt using data.id."
 // @Failure 400 {object} api.CommonResponse
 // @Failure 403 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
@@ -454,7 +455,9 @@ func (c *ControlController) DeleteControlService(ctx *gin.Context) {
 // @Produce json
 // @Param id path uint true "Control Command ID"
 // @Param body body dto.CompleteControlCommand true "Complete Control Command"
-// @Success 200 {object} api.CommonResponse
+// @Success 200 {object} api.CommonResponse "Stored receipt or identical terminal receipt"
+// @Failure 403 {object} api.CommonResponse
+// @Failure 409 {object} api.CommonResponse "Conflicting terminal receipt"
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse

@@ -247,7 +247,7 @@ func TestSeatAdministrativeRelease(t *testing.T) {
 				requireSeatSuccess(t, f.licenseService.DeleteLicense(f.ctx, f.license.ID))
 			case "clean invalid":
 				requireSeatSuccess(t, f.db.Model(&model.License{}).Where("id = ?", f.license.ID).Update("expired_at", time.Now().Add(-time.Hour)).Error)
-				requireSeatSuccess(t, f.licenseService.CleanInvalidLicense(f.ctx))
+				requireSeatSuccess(t, cleanupForTest(t, f))
 			}
 			if f.beat("a") == nil || len(monitor.GlobalMonitor.GetOnlineNodes()) != 0 {
 				t.Fatal("administrative action left a live seat")

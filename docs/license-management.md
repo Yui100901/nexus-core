@@ -68,4 +68,40 @@
 - `current_node_count` 为当前绑定数。在线并发数另由心跳统计。
 - `validity_hours` 为累计调整后的时长。已过期授权正向续期时从续期时刻起算，因此判断实际到期时间请读取 `expired_at`。
 
-续期重试与吊销恢复规则见 [license-renewal.md](license-renewal.md)。
+续期重试与吊销恢复规则见 [license-renewal.md](license-renewal.md)。批量归档前请核对[保留范围与历史查询](license-archive.md)。归档后原授权无法再配置远控范围，重新发放时请在交付新 Key 前确认服务范围。
+
+## 远控服务范围
+
+服务端启用 `NEXUS_CONTROL_ENABLED=true` 后，管理员可从授权列表的“远控范围”打开设置，查看通用服务、该产品专属服务和当前生效的名单。客户端功能掩码 `feature_mask` 单独维护，修改其中一项不会改变另一项。
+
+用管理员令牌查询授权 42 并指定允许的服务。以下示例假设 `restart_process` 是适用且启用的服务。
+
+```bash
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" \
+  http://localhost:8080/licenses/42/service-scope
+
+curl -X PUT -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"mode":"allowlist","service_identifiers":["restart_process"]}' \
+  http://localhost:8080/licenses/42/service-scope
+```
+
+`PUT` 整体替换这一份授权的服务范围。选择模式时应考虑后续新增的服务。
+
+| 模式 | 范围 | 变更请求 |
+| --- | --- | --- |
+| 允许全部 | 当前及今后适用的所有启用服务 | `{"mode":"all"}` |
+| 指定服务 | 只允许名单内适用且启用的服务 | `{"mode":"allowlist","service_identifiers":["restart_process"]}` |
+| 全部禁止 | 无可用服务 | `{"mode":"none"}` |
+
+- 撤销最后一项时，`allowlist` 加空数组保存为 `none`。只有明确指定 `all` 才能放开限制。模式缺失、`allowlist` 缺少数组或含有重复项、未识别字段，以及给 `all` 或 `none` 提供非空名单均返回 400。
+- 查询和变更响应都含 `license_id`、`product_id`、`mode`、`legacy`、`service_identifiers` 和 `services`。后者每项的 `allowed` 仅表示该服务当前满足范围和启用条件。实际执行还要核验产品、节点、有效绑定、授权及节点能力。
+- 停用、删除或转至其他产品的服务立即失去执行资格。已有名单可保留这些标识以便管理员核对。未从名单移除的服务在恢复启用和适用条件后可再次生效。管理台保存时移除当前不可用项。跨产品、不存在或停用的服务不能写入名单，返回 403。
+- 远控关闭或节点令牌访问管理入口时返回 403。每次替换与 `license / service_scope_update` 审计同事务提交，失败保留原范围。审计记录管理员、授权、产品和变更前后的模式与名单。
+- 已建立的 WebSocket 也会在下发和回执时复核范围。收紧权限不会撤回设备已经收到的命令，变更后不符合条件的回执无法写入。同步通道会提示回执待处理，详见[回执恢复](control-audit.md)。
+
+### 从旧版本升级
+
+升级前备份数据库，停掉旧进程再启动新版。自动迁移为 `license` 增加 `service_scope_mode` 列，保留 `license_service_scope` 历史记录。列值为空、尚未显式设置时，响应标记 `legacy=true`。原来没有范围记录的授权仍允许全部，有记录的只认可已启用的条目，只有禁用记录时禁止全部。新建授权在首次设置前沿用同一规则。
+
+首次通过管理入口保存后，模式会独立持久化，清空名单不会恢复为允许全部。避免与不识别该列的旧服务混用。回退时应停机并使用升级前的版本和配套备份。

@@ -141,13 +141,10 @@ func validateControlBinding(ctx context.Context, nodeID, bindingID uint, digest 
 	if !ToEntityLicense(&license).IsActive() {
 		return ErrForbidden("inactive control license")
 	}
-	if serviceDef == nil {
-		return nil
-	}
-	if serviceDef.ProductID != nil && *serviceDef.ProductID != binding.ProductID {
+	if serviceDef != nil && serviceDef.ProductID != nil && *serviceDef.ProductID != binding.ProductID {
 		return ErrForbidden("control product mismatch")
 	}
-	return validateLicenseControlServiceScope(ctx, license.ID, serviceDef.Identifier)
+	return validateLicenseControlServiceScope(db, license.ID, serviceDef)
 }
 
 func authorizeControlResponse(ctx context.Context, command *model.ControlCommand) error {

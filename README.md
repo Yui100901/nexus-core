@@ -121,7 +121,7 @@ License 需要支持：
 - License 续期或缩短有效期。
 - License 吊销和恢复。
 - License 删除。
-- 清理过期或无效 License。
+- [预览与归档过期授权、可选纳入吊销授权、查询历史](docs/license-archive.md)。
 - 设置最大绑定节点数。
 - 设置最大在线并发数。
 - 维护 License 与节点的绑定关系。
