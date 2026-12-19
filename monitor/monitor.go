@@ -191,6 +191,12 @@ func (m *Monitor) wakeExpiryLoop() {
 // HeartBeat records a committed heartbeat. Only online nodes live in the
 // deadline heap. A retained offline record must be enqueued again.
 func (m *Monitor) HeartBeat(id string, timeout time.Duration) {
+	m.HeartBeatUntil(id, timeout, nil)
+}
+
+// HeartBeatUntil caps the idle timeout at an absolute authorization deadline.
+// Keep the full timeout so early renewal never fabricates a fresh heartbeat.
+func (m *Monitor) HeartBeatUntil(id string, timeout time.Duration, until *time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -202,15 +208,46 @@ func (m *Monitor) HeartBeat(id string, timeout time.Duration) {
 		node.Timeout = timeout
 		node.Heartbeat()
 	}
+	if until != nil && until.Before(node.expiresAt) {
+		node.expiresAt = *until
+	}
 	if node.index < 0 {
 		heap.Push(m.heap, node)
 	} else {
 		heap.Fix(m.heap, node.index)
 	}
 	m.changeState(node, StateOnline)
+	m.offlineCheck()
 	if node.index == 0 {
 		m.wakeExpiryLoop()
 	}
+}
+
+// UpdateLicenseDeadline runs after a committed renewal while admissions are
+// blocked. Expire the old term first, so a repurchase cannot revive its seats.
+func (m *Monitor) UpdateLicenseDeadline(licenseID uint, until *time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.offlineCheck()
+	for id, node := range m.nodeMap {
+		if node.index < 0 {
+			continue
+		}
+		key, err := From(id)
+		if err != nil || key.LicenseID != licenseID {
+			continue
+		}
+		deadline := node.lastHeartbeat.Add(node.Timeout)
+		if until != nil && until.Before(deadline) {
+			deadline = *until
+		}
+		if !node.expiresAt.Equal(deadline) {
+			node.expiresAt = deadline
+			heap.Fix(m.heap, node.index)
+		}
+	}
+	m.offlineCheck()
+	m.wakeExpiryLoop()
 }
 
 // ExpireDue also runs before admission so an already expired seat is available

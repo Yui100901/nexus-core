@@ -9,6 +9,7 @@ import (
 
 	"nexus-core/domain/entity"
 	"nexus-core/global"
+	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 
 	"gorm.io/gorm"
@@ -83,9 +84,14 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 		}
 	}
 
+	// Read the optimistic snapshot before locking. Like revocation, only the
+	// committing write and its change to the monitor must exclude heartbeats.
+	seatLifecycle.Lock()
+	defer seatLifecycle.Unlock()
+	now := time.Now()
 	license := ToEntityLicense(row)
-	license.Renew(time.Now(), cmd.ExtraHours)
-	return db.Transaction(func(tx *gorm.DB) error {
+	license.Renew(now, cmd.ExtraHours)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).
 			Where("id = ? AND lifecycle_version = ? AND status = ?", row.ID, row.LifecycleVersion, row.Status).
 			Updates(map[string]any{
@@ -115,4 +121,16 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 			"expired_at":              license.ExpiredAt,
 		})
 	})
+	if err != nil {
+		return err
+	}
+	// A deadline more than one idle window away cannot cap any current seat.
+	window := now.Add(seatTimeout)
+	if row.ExpiredAt != nil && !row.ExpiredAt.After(now) {
+		monitor.GlobalMonitor.ReleaseMatching(licenseSeats(row.ID))
+	} else if (row.ExpiredAt != nil && row.ExpiredAt.Before(window)) ||
+		(license.ExpiredAt != nil && license.ExpiredAt.Before(window)) {
+		monitor.GlobalMonitor.UpdateLicenseDeadline(row.ID, license.ExpiredAt)
+	}
+	return nil
 }
