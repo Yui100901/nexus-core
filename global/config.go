@@ -6,6 +6,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const DefaultSQLitePath = "./data/nexus-core.db"
+
 type Config struct {
 	Port            int           `yaml:"port"`
 	DBConfig        *DBConfig     `yaml:"db_list"`
@@ -57,7 +59,7 @@ func LoadConfig() *Config {
 		DBConfig: &DBConfig{
 			DefaultDBName: "test",
 			ConnectList: []DBConnectConfig{
-				{Name: "test", DBType: "sqlite", DBPath: "test.db"},
+				{Name: "test", DBType: "sqlite", DBPath: DefaultSQLitePath},
 			},
 		},
 		SwaggerEnabled:  true,
@@ -88,7 +90,7 @@ func LoadConfig() *Config {
 	}
 	if cfg.DBConfig.ConnectList == nil || len(cfg.DBConfig.ConnectList) == 0 {
 		cfg.DBConfig.ConnectList = []DBConnectConfig{
-			{Name: "test", DBType: "sqlite", DBPath: "test.db"},
+			{Name: "test", DBType: "sqlite", DBPath: DefaultSQLitePath},
 		}
 	}
 	if cfg.MQTT.PublishTimeoutSeconds <= 0 {

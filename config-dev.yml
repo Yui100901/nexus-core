@@ -10,7 +10,7 @@ db_list:
   connect_list:
     - name: test
       db_type: sqlite
-      db_path: ./data/test.db
+      db_path: ./data/nexus-core.db
       max_open_conns: 20
       max_idle_conns: 10
       conn_max_lifetime: 30
