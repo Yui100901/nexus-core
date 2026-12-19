@@ -13,11 +13,12 @@ import (
 // Product 代表系统中的一个产品
 // 包含产品基本信息、版本列表和支持的最低版本
 type Product struct {
-	ID                    uint      // 产品唯一标识符
-	Name                  string    // 产品名称，具有唯一性
-	Description           *string   // 产品详细描述
-	MinSupportedVersionID *uint     // 最低支持的版本ID，用于版本兼容性检查，按时间，在此之前发布的版本将无法使用
-	VersionList           []Version // 产品版本列表
+	Status                ProductStatus // 1 启用，2 禁用，3 废弃
+	ID                    uint          // 产品唯一标识符
+	Name                  string        // 产品名称，具有唯一性
+	Description           *string       // 产品详细描述
+	MinSupportedVersionID *uint         // 最低支持的版本ID，用于版本兼容性检查，按时间，在此之前发布的版本将无法使用
+	VersionList           []Version     // 产品版本列表
 }
 
 // Version 表示产品的具体版本信息

@@ -51,12 +51,20 @@ curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080
   -d '{
     "product_id": 1,
     "version_code": "1.1.0",
-    "release_date": "2026-07-01T10:00:00+08:00",
+    "release_date": "2030-07-01T10:00:00+08:00",
     "release_method": 1
   }'
 ```
 
-定时发布版本会持久化在数据库中，服务启动后会自动扫描并发布到期版本。
+定时发布使用包含时区的时间，请将示例日期换成需要的未来时刻。服务启动后会自动补发已到期的排期。保存草稿请使用 `"release_method": 2` 并省略 `release_date`。参阅[发布规则与旧版草稿核对](product-releases.md)。
+
+管理端可通过 `PATCH /products/{id}` 单独更新产品状态。下面的示例会立即停用产品 1，拒绝该产品的新注册、重连、心跳和远控，并释放其在线席位。改回 1 后，客户端需要重新通过正常校验。废弃（3）同样立即生效。参阅[产品停用与恢复](product-status.md)。
+
+```bash
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X PATCH http://localhost:8080/products/1 \
+  -H "Content-Type: application/json" \
+  -d '{"status": 2}'
+```
 
 产品删除采用保护策略：存在关联 License 或控制服务定义时会返回冲突错误，需要先处理依赖关系。
 

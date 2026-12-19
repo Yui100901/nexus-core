@@ -1,5 +1,47 @@
 basePath: /
 definitions:
+  service.ProductVersionData:
+    properties:
+      description:
+        type: string
+      id:
+        type: integer
+      product_id:
+        type: integer
+      release_date:
+        type: string
+      status:
+        type: integer
+      version_code:
+        type: string
+    type: object
+  service.ProductData:
+    properties:
+      description:
+        type: string
+      id:
+        type: integer
+      min_supported_version_id:
+        type: integer
+      name:
+        type: string
+      status:
+        type: integer
+      versions:
+        items:
+          $ref: '#/definitions/service.ProductVersionData'
+        type: array
+    type: object
+  dto.DeleteProductVersionCommand:
+    properties:
+      product_id:
+        type: integer
+      version_id:
+        type: integer
+    required:
+    - product_id
+    - version_id
+    type: object
   dto.UpdateNodeStatusCommand:
     properties:
       node_id:
@@ -406,6 +448,9 @@ definitions:
         type: integer
       name:
         type: string
+      status:
+        description: 1 启用，2 禁用，3 废弃
+        type: integer
     type: object
   entity.BindingStatus:
     enum:
@@ -499,6 +544,39 @@ info:
   title: Nexus Core API
   version: 0.0.1
 paths:
+  /products/versions/delete:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Delete Product Version
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.DeleteProductVersionCommand'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: Delete a product version
+      tags:
+      - products
   /nodes/{id}/restore-online:
     post:
       consumes:
@@ -1889,6 +1967,55 @@ paths:
       tags:
       - nodes
   /products:
+    get:
+      consumes:
+      - application/json
+      parameters:
+      - description: Product name fuzzy filter
+        in: query
+        name: name
+        type: string
+      - description: Product status
+        in: query
+        name: status
+        type: integer
+      - description: Page
+        in: query
+        name: page
+        type: integer
+      - description: Page Size
+        in: query
+        name: page_size
+        type: integer
+      - description: Limit
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/service.ProductData'
+                  type: array
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: List products
+      tags:
+      - products
     post:
       consumes:
       - application/json
@@ -1905,7 +2032,12 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/entity.Product'
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.ProductData'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -1961,7 +2093,12 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/entity.Product'
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.ProductData'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -1994,7 +2131,12 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/api.CommonResponse'
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.ProductData'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -2056,7 +2198,12 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/entity.Version'
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.ProductVersionData'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -2114,7 +2261,24 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/entity.Version'
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  type: integer
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
       summary: Release a new version
       tags:
       - products

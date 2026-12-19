@@ -160,6 +160,7 @@ type ProductData struct {
 }
 
 type UpdateProductCommand struct {
+	Status      *int
 	ID          uint
 	Name        *string
 	Description *string

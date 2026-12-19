@@ -4,14 +4,20 @@ export interface ApiResponse<T> {
   data?: T;
 }
 
+export type ProductStatus = 1 | 2 | 3;
+
 export interface ProductData {
   id: number;
   name: string;
   description?: string | null;
-  status: number;
+  status: ProductStatus;
   min_supported_version_id?: number | null;
   versions?: ProductVersionData[];
 }
+
+export type ReleasePlan =
+  | { release_method: 1; release_date: string }
+  | { release_method: 0 | 2; release_date?: never };
 
 export interface ProductVersionData {
   id: number;

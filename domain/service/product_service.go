@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"nexus-core/domain/entity"
 	"nexus-core/global"
+	"nexus-core/monitor"
 	"nexus-core/persistence/model"
+	"sort"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ProductService 提供产品相关的业务逻辑服务
@@ -113,6 +116,20 @@ func (s *ProductService) ListProducts(ctx context.Context, cmd ListProductsComma
 	return data, nil
 }
 
+// Reject unknown legacy values as well as both explicit suspension states.
+func requireEnabledProduct(status entity.ProductStatus) error {
+	switch status {
+	case entity.ProductStatusEnabled:
+		return nil
+	case entity.ProductStatusDisabled:
+		return ErrForbidden("product disabled")
+	case entity.ProductStatusDeprecated:
+		return ErrForbidden("product deprecated")
+	default:
+		return ErrForbidden("product unavailable")
+	}
+}
+
 func (s *ProductService) UpdateProduct(ctx context.Context, cmd UpdateProductCommand) (*ProductData, error) {
 	if cmd.ID == 0 {
 		return nil, ErrBadRequest("id is required")
@@ -129,18 +146,44 @@ func (s *ProductService) UpdateProduct(ctx context.Context, cmd UpdateProductCom
 	if cmd.Description != nil {
 		updates["description"] = cmd.Description
 	}
+	if cmd.Status != nil {
+		switch entity.ProductStatus(*cmd.Status) {
+		case entity.ProductStatusEnabled, entity.ProductStatusDisabled, entity.ProductStatusDeprecated:
+			updates["status"] = *cmd.Status
+		default:
+			return nil, ErrBadRequest("product status must be 1, 2 or 3")
+		}
+	}
 	if len(updates) == 0 {
 		return nil, ErrBadRequest("no product fields to update")
 	}
 
-	result := global.DB.WithContext(ctx).Model(&model.Product{}).Where("id = ?", cmd.ID).Updates(updates)
-	if result.Error != nil {
-		return nil, WrapInternal("update product failed", result.Error)
+	change := func(tx *gorm.DB) error {
+		var before model.Product
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").Where("id = ?", cmd.ID).First(&before).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound("product not found")
+		}
+		if err != nil {
+			return WrapInternal("get product failed", err)
+		}
+		if err := tx.Model(&model.Product{}).Where("id = ?", cmd.ID).Updates(updates).Error; err != nil {
+			return WrapInternal("update product failed", err)
+		}
+		if cmd.Status != nil {
+			updates["previous_status"] = before.Status
+		}
+		return recordAuditLog(ctx, tx, "product", cmd.ID, "update", updates)
 	}
-	if result.RowsAffected == 0 {
-		return nil, ErrNotFound("product not found")
+	var err error
+	if cmd.Status != nil && entity.ProductStatus(*cmd.Status) != entity.ProductStatusEnabled {
+		err = releaseAfterCommit(ctx, func(key *monitor.OnlineNodeKey) bool { return key.ProductID == cmd.ID }, change)
+	} else {
+		err = global.DB.WithContext(ctx).Transaction(change)
 	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "product", cmd.ID, "update", updates)
+	if err != nil {
+		return nil, err
+	}
 	return s.GetProductDataByID(ctx, cmd.ID)
 }
 
@@ -212,14 +255,29 @@ func (s *ProductService) DeleteProduct(ctx context.Context, id uint) error {
 	})
 }
 
-// CreateProductVersion 创建新产品版本
-// 创建新产品版本，若指定了发布时间，则注册定时发布任务
+// Only scheduled drafts have a release date. An immediate release gets the
+// server clock, and a held draft discards any stale value sent by a client.
 func (s *ProductService) CreateProductVersion(ctx context.Context, cmd CreateProductVersionCommand) (*ProductVersionData, error) {
-	var newVersion *model.ProductVersion
-	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if cmd.Method == ReleaseScheduled && cmd.ReleaseDate == nil {
-			return ErrBadRequest("release_date is required for scheduled release")
+	version := &model.ProductVersion{
+		ProductID:   cmd.ProductID,
+		VersionCode: cmd.VersionCode,
+		Description: cmd.Description,
+		Status:      int(entity.VersionStatusUnreleased),
+		IsEnabled:   true,
+	}
+	switch cmd.Method {
+	case ReleaseScheduled:
+		if cmd.ReleaseDate == nil || cmd.ReleaseDate.IsZero() {
+			return nil, ErrBadRequest("release_date is required for scheduled release")
 		}
+		date := cmd.ReleaseDate.UTC()
+		version.ReleaseDate = &date
+	case ReleaseImmediate, ReleaseHold:
+	default:
+		return nil, ErrBadRequest("release_method must be 0, 1 or 2")
+	}
+
+	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		product, err := GetProductEntityByID(ctx, tx, cmd.ProductID)
 		if err != nil {
 			return err
@@ -230,153 +288,140 @@ func (s *ProductService) CreateProductVersion(ctx context.Context, cmd CreatePro
 		if product.ExistsVersionCode(cmd.VersionCode) {
 			return ErrConflict("version code already exists")
 		}
-		newVersion = &model.ProductVersion{
-			ProductID:   cmd.ProductID,
-			VersionCode: cmd.VersionCode,
-			ReleaseDate: cmd.ReleaseDate,
-			Description: cmd.Description,
-			Status:      int(entity.VersionStatusUnreleased), //默认未发布
-			IsEnabled:   true,
-		}
-		if err := productVersionRepo.Create(ctx, tx, newVersion); err != nil {
+		if err := productVersionRepo.Create(ctx, tx, version); err != nil {
 			return err
 		}
 
+		now := time.Now().UTC()
 		if cmd.Method == ReleaseImmediate {
-			if err := s.doReleaseVersion(ctx, tx, cmd.ProductID, newVersion.ID, time.Now()); err != nil {
-				return WrapInternal("failed to release version", err)
-			}
+			return publishVersion(ctx, tx, version, now, "release_version")
+		}
+		if cmd.Method == ReleaseScheduled && !version.ReleaseDate.After(now) {
+			return publishVersion(ctx, tx, version, *version.ReleaseDate, "release_due_version")
 		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	if cmd.Method == ReleaseScheduled {
-		if !newVersion.ReleaseDate.After(time.Now()) {
-			if err := s.ReleaseDueProductVersions(ctx); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	if cmd.Method == ReleaseImmediate {
-		newVersion.Status = int(entity.VersionStatusAvailable)
-		now := time.Now()
-		newVersion.ReleaseDate = &now
-	}
-
-	return toProductVersionData(newVersion), nil
+	return toProductVersionData(version), nil
 }
 
-// ReleaseVersion 发布指定产品的指定版本
-// 若指定了发布时间则定时发布，否则立即发布
+// ReleaseVersion publishes now or explicitly schedules an unreleased draft.
 func (s *ProductService) ReleaseVersion(ctx context.Context, cmd ReleaseNewVersionCommand) error {
-	if cmd.ProductID == 0 {
-		return ErrBadRequest("product_id is required")
+	if cmd.ProductID == 0 || cmd.VersionID == 0 {
+		return ErrBadRequest("product_id and version_id are required")
 	}
-	versionID, releaseDate := cmd.VersionID, cmd.ReleaseDate
-	if releaseDate == nil {
-		return s.doReleaseVersion(ctx, global.DB.WithContext(ctx), cmd.ProductID, versionID, time.Now())
+	if cmd.ReleaseDate != nil && cmd.ReleaseDate.IsZero() {
+		return ErrBadRequest("invalid release_date")
 	}
-	if !releaseDate.After(time.Now()) {
-		return s.doReleaseVersion(ctx, global.DB.WithContext(ctx), cmd.ProductID, versionID, *releaseDate)
-	}
-	return s.scheduleVersionRelease(ctx, cmd.ProductID, versionID, *releaseDate)
-}
-
-// 内部方法执行版本发布
-func (s *ProductService) doReleaseVersion(ctx context.Context, db *gorm.DB, productID uint, versionID uint, releaseDate time.Time) error {
-	var version model.ProductVersion
-	if err := db.WithContext(ctx).Where("id = ?", versionID).First(&version).Error; err != nil {
+	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var v model.ProductVersion
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", cmd.VersionID).First(&v).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrNotFound("version not found")
 		}
-		return WrapInternal("get version failed", err)
-	}
-	if productID != 0 && version.ProductID != productID {
-		return ErrBadRequest("version does not belong to product")
-	}
-	if version.Status == int(entity.VersionStatusAvailable) {
-		return ErrConflict("version already released")
-	}
-	if version.Status == int(entity.VersionStatusDeprecated) {
-		return ErrConflict("deprecated version cannot be released")
-	}
-	if version.Status != int(entity.VersionStatusUnreleased) {
-		return ErrConflict("version cannot be released")
-	}
-
-	if err := db.WithContext(ctx).Model(&model.ProductVersion{}).Where("id = ?", versionID).Updates(map[string]interface{}{
-		"status":       entity.VersionStatusAvailable,
-		"release_date": releaseDate,
-	}).Error; err != nil {
-		return WrapInternal("release version failed", err)
-	}
-
-	if err := db.WithContext(ctx).Model(&model.Product{}).
-		Where("id = ? AND min_supported_version_id IS NULL", version.ProductID).
-		Update("min_supported_version_id", versionID).Error; err != nil {
-		return WrapInternal("update min supported version failed", err)
-	}
-
-	return nil
-}
-
-func (s *ProductService) scheduleVersionRelease(ctx context.Context, productID uint, versionID uint, releaseDate time.Time) error {
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var version model.ProductVersion
-		if err := tx.Where("id = ? AND product_id = ?", versionID, productID).First(&version).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound("version not found")
-			}
+		if err != nil {
 			return WrapInternal("get version failed", err)
 		}
-		if version.Status == int(entity.VersionStatusAvailable) {
-			return ErrConflict("version already released")
+		if v.ProductID != cmd.ProductID {
+			return ErrBadRequest("version does not belong to product")
 		}
-		if version.Status == int(entity.VersionStatusDeprecated) {
-			return ErrConflict("deprecated version cannot be released")
-		}
-		if version.Status != int(entity.VersionStatusUnreleased) {
-			return ErrConflict("version cannot be released")
+		if v.Status != int(entity.VersionStatusUnreleased) {
+			return ErrConflict("only unreleased versions can be published")
 		}
 
-		result := tx.Model(&model.ProductVersion{}).
-			Where("id = ? AND product_id = ?", versionID, productID).
-			Updates(map[string]interface{}{
-				"status":       int(entity.VersionStatusUnreleased),
-				"release_date": releaseDate,
-			})
-		if result.Error != nil {
-			return WrapInternal("schedule version release failed", result.Error)
+		now := time.Now().UTC()
+		if cmd.ReleaseDate == nil {
+			return publishVersion(ctx, tx, &v, now, "release_version")
 		}
-		recordAuditLog(ctx, tx, "product", productID, "schedule_version_release", map[string]interface{}{
-			"version_id":    versionID,
-			"release_date":  releaseDate,
-			"release_after": releaseDate.Format(time.RFC3339),
+		date := cmd.ReleaseDate.UTC()
+		if !date.After(now) {
+			return publishVersion(ctx, tx, &v, date, "release_version")
+		}
+		if err := tx.Model(&model.ProductVersion{}).
+			Where("id = ? AND status = ?", v.ID, entity.VersionStatusUnreleased).
+			Update("release_date", date).Error; err != nil {
+			return WrapInternal("schedule version release failed", err)
+		}
+		return recordAuditLog(ctx, tx, "product", v.ProductID, "schedule_version_release", map[string]any{
+			"version_id": v.ID, "release_date": date,
 		})
-		return nil
+	})
+}
+
+// The state transition, first minimum version and audit share one transaction.
+func publishVersion(ctx context.Context, tx *gorm.DB, v *model.ProductVersion, date time.Time, action string) error {
+	date = date.UTC()
+	result := tx.Model(&model.ProductVersion{}).
+		Where("id = ? AND product_id = ? AND status = ?", v.ID, v.ProductID, entity.VersionStatusUnreleased).
+		Updates(map[string]any{"status": entity.VersionStatusAvailable, "release_date": date})
+	if result.Error != nil {
+		return WrapInternal("release version failed", result.Error)
+	}
+	if result.RowsAffected != 1 {
+		return ErrConflict("version no longer unreleased")
+	}
+	if err := tx.Model(&model.Product{}).
+		Where("id = ? AND min_supported_version_id IS NULL", v.ProductID).
+		Update("min_supported_version_id", v.ID).Error; err != nil {
+		return WrapInternal("update min supported version failed", err)
+	}
+	v.Status, v.ReleaseDate = int(entity.VersionStatusAvailable), &date
+	return recordAuditLog(ctx, tx, "product", v.ProductID, action, map[string]any{
+		"version_id": v.ID, "release_date": date,
 	})
 }
 
 func (s *ProductService) ReleaseDueProductVersions(ctx context.Context) error {
-	now := time.Now()
+	return s.releaseDueProductVersionsAt(ctx, time.Now().UTC())
+}
+
+func (s *ProductService) releaseDueProductVersionsAt(ctx context.Context, now time.Time) error {
+	db := global.DB.WithContext(ctx)
+	pending := db.Select("id", "release_date").
+		Where("status = ? AND release_date IS NOT NULL", entity.VersionStatusUnreleased)
+	// SQLite orders DATETIME text by wall clock, ignoring historical offsets.
+	// Parse those rows before comparing instants and choosing the first minimum.
+	if db.Dialector.Name() != "sqlite" {
+		pending = pending.Where("release_date <= ?", now.UTC())
+	}
 	var versions []model.ProductVersion
-	if err := global.DB.WithContext(ctx).
-		Where("status = ? AND release_date IS NOT NULL AND release_date <= ?", int(entity.VersionStatusUnreleased), now).
-		Order("release_date ASC, id ASC").
-		Find(&versions).Error; err != nil {
+	if err := pending.Find(&versions).Error; err != nil {
 		return WrapInternal("list due product versions failed", err)
 	}
-
-	for _, version := range versions {
-		if err := s.doReleaseVersion(ctx, global.DB.WithContext(ctx), version.ProductID, version.ID, *version.ReleaseDate); err != nil {
+	due := versions[:0]
+	for _, v := range versions {
+		if v.ReleaseDate != nil && !v.ReleaseDate.IsZero() && !v.ReleaseDate.After(now) {
+			due = append(due, v)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		a, b := due[i], due[j]
+		if a.ReleaseDate.Equal(*b.ReleaseDate) {
+			return a.ID < b.ID
+		}
+		return a.ReleaseDate.Before(*b.ReleaseDate)
+	})
+	for _, candidate := range due {
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			// A different worker or administrator may have published, removed
+			// or rescheduled this version since the initial scan.
+			var v model.ProductVersion
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", candidate.ID).First(&v).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			if err != nil {
+				return WrapInternal("get scheduled version failed", err)
+			}
+			if v.Status != int(entity.VersionStatusUnreleased) || v.ReleaseDate == nil || !v.ReleaseDate.Equal(*candidate.ReleaseDate) {
+				return nil
+			}
+			return publishVersion(ctx, tx, &v, *v.ReleaseDate, "release_due_version")
+		}); err != nil {
 			return err
 		}
-		recordAuditLog(ctx, global.DB.WithContext(ctx), "product", version.ProductID, "release_due_version", map[string]interface{}{
-			"version_id": version.ID,
-		})
 	}
 	return nil
 }

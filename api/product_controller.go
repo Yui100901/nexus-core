@@ -60,7 +60,7 @@ func (c *ProductController) RegisterRoutes(r *gin.Engine) {
 // @Param page query int false "Page"
 // @Param page_size query int false "Page Size"
 // @Param limit query int false "Limit"
-// @Success 200 {object} api.CommonResponse
+// @Success 200 {object} api.CommonResponse{data=[]service.ProductData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /products [get]
@@ -94,7 +94,7 @@ func (c *ProductController) ListProducts(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param body body dto.CreateProductCommand true "Create Product"
-// @Success 200 {object} entity.Product
+// @Success 200 {object} api.CommonResponse{data=service.ProductData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /products [post]
@@ -121,7 +121,7 @@ func (c *ProductController) CreateProduct(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param body body dto.CreateProductVersionCommand true "Create Product Version"
-// @Success 200 {object} entity.Version
+// @Success 200 {object} api.CommonResponse{data=service.ProductVersionData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /products/versions [post]
@@ -151,7 +151,10 @@ func (c *ProductController) CreateProductVersion(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param body body dto.ReleaseNewVersionCommand true "Release New Version"
-// @Success 200 {object} entity.Version
+// @Success 200 {object} api.CommonResponse{data=int}
+// @Failure 400 {object} api.CommonResponse
+// @Failure 404 {object} api.CommonResponse
+// @Failure 409 {object} api.CommonResponse
 // @Router /products/versions/release [post]
 func (c *ProductController) ReleaseNewVersion(ctx *gin.Context) {
 	var cmd dto.ReleaseNewVersionCommand
@@ -177,7 +180,7 @@ func (c *ProductController) ReleaseNewVersion(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param id path uint true "Product ID"
-// @Success 200 {object} entity.Product
+// @Success 200 {object} api.CommonResponse{data=service.ProductData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Router /products/{id} [get]
@@ -311,7 +314,7 @@ func (c *ProductController) DeleteProduct(ctx *gin.Context) {
 // @Produce json
 // @Param id path uint true "Product ID"
 // @Param body body dto.UpdateProductCommand true "Update Product"
-// @Success 200 {object} api.CommonResponse
+// @Success 200 {object} api.CommonResponse{data=service.ProductData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
@@ -322,16 +325,15 @@ func (c *ProductController) UpdateProduct(ctx *gin.Context) {
 		BadRequest(ctx, err.Error())
 		return
 	}
-	if id, err := UintParamOrQuery(ctx, "id"); err == nil {
-		cmd.ID = id
-	}
-	if cmd.ID == 0 {
-		BadRequest(ctx, "id is required")
+	id, err := UintParamOrQuery(ctx, "id")
+	if err != nil || id == 0 {
+		BadRequest(ctx, "valid product id is required")
 		return
 	}
 
 	data, err := c.ps.UpdateProduct(ctx.Request.Context(), service.UpdateProductCommand{
-		ID:          cmd.ID,
+		Status:      cmd.Status,
+		ID:          id,
 		Name:        cmd.Name,
 		Description: cmd.Description,
 	})
