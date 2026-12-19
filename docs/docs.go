@@ -81,6 +81,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
                     }
                 }
             }
@@ -142,6 +148,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }

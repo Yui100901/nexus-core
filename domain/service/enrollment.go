@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"hash/maphash"
 	"time"
 
 	"nexus-core/domain/entity"
@@ -13,11 +14,25 @@ import (
 	"gorm.io/gorm"
 )
 
-// Enrollment, cleanup and removal share the same write lock before acquiring
-// a database connection. One process cannot bind a node while deleting it or
-// charge a license twice for simultaneous copies of the same registration.
-func enrollmentTransaction(ctx context.Context, change func(*gorm.DB) error) error {
-	return releaseAfterCommit(ctx, nil, change)
+var (
+	deviceEnrollments = newLifecycleSlots()
+	deviceSeed        = maphash.MakeSeed()
+)
+
+// A device can first register for two licenses at once. Hold the device slot
+// across lookup, creation/restoration and commit to give both the same node ID.
+func enrollmentTransaction(ctx context.Context, id uint, deviceCode string, change func(*gorm.DB) error) error {
+	unlock, err := lockLicense(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	release, err := deviceEnrollments.acquire(ctx, uint(maphash.String(deviceSeed, deviceCode)))
+	if err != nil {
+		return err
+	}
+	defer release()
+	return commitSeatChange(ctx, nil, change)
 }
 
 // createFreshNode preserves the old row and its ID for historical records.

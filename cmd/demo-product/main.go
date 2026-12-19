@@ -155,16 +155,18 @@ func (c client) run(productName, versionCode, deviceCode string, heartbeatCount 
 		register.BindingEstablished,
 	)
 
-	if heartbeatInterval == 0 {
+	fixedInterval := heartbeatInterval != 0
+	if !fixedInterval {
 		heartbeatInterval = time.Duration(register.HeartbeatInterval) * time.Second
 	}
 	session := accessSession{client: c, current: register.entitlement, deviceCode: deviceCode, versionCode: versionCode}
 	confirmed := 0
 	loop := heartbeatLoop{
-		interval:   heartbeatInterval,
-		validUntil: register.deadline(),
-		wait:       waitFor,
-		send:       session.heartbeat,
+		interval:      heartbeatInterval,
+		fixedInterval: fixedInterval,
+		validUntil:    register.deadline(),
+		wait:          waitFor,
+		send:          session.heartbeat,
 		onState: func(beat heartbeatResult) {
 			if !beat.Online {
 				fmt.Println("access paused pending server confirmation")
@@ -214,16 +216,16 @@ func postJSONContext[T any](ctx context.Context, c client, path string, payload 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		if resp.StatusCode != http.StatusOK {
-			return zero, responseError(resp.StatusCode, commonResponse{})
+			return zero, responseError(resp, commonResponse{})
 		}
 		return zero, &requestError{reason: "incomplete_response", retry: true}
 	}
 	var common commonResponse
 	if err := json.Unmarshal(raw, &common); err != nil {
-		return zero, responseError(resp.StatusCode, commonResponse{})
+		return zero, responseError(resp, commonResponse{})
 	}
 	if resp.StatusCode != http.StatusOK || common.Code != http.StatusOK {
-		return zero, responseError(resp.StatusCode, common)
+		return zero, responseError(resp, common)
 	}
 	if len(common.Data) == 0 || string(common.Data) == "null" || string(common.Data) == `""` {
 		return zero, nil

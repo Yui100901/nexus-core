@@ -62,7 +62,7 @@ func TestHeartbeatOutageAndRecovery(t *testing.T) {
 		t.Fatalf("delays %v", delays)
 	}
 	for n, d := range delays {
-		if d < limits[n]/2 || d > limits[n] || (limits[n] == interval && d != interval) {
+		if d < limits[n]/2 || d > limits[n] || (n == len(delays)-1 && d != interval) {
 			t.Fatalf("delay %d was %v", n, d)
 		}
 	}
@@ -128,5 +128,94 @@ func TestHeartbeatRejectThenExplicitRecovery(t *testing.T) {
 				t.Fatalf("recovery: %v, %v", states, err)
 			}
 		})
+	}
+}
+
+func TestHeartbeatPhaseSpreadOnce(t *testing.T) {
+	for _, fixed := range []bool{false, true} {
+		beats := 0
+		var waits []time.Duration
+		loop := heartbeatLoop{
+			interval: time.Minute, fixedInterval: fixed,
+			send: func(context.Context) (heartbeatResult, error) {
+				if beats != len(waits) {
+					t.Fatal("expected immediate first heartbeat and one wait per subsequent heartbeat")
+				}
+				beats++
+				return heartbeatResult{Online: true}, nil
+			},
+			wait: func(_ context.Context, d time.Duration) error {
+				waits = append(waits, d)
+				return nil
+			},
+			onState: func(heartbeatResult) {},
+		}
+		if err := loop.run(t.Context(), 5); err != nil || beats != 5 || len(waits) != 4 {
+			t.Fatalf("beats=%d waits=%v err=%v", beats, waits, err)
+		}
+		for i, d := range waits {
+			if i == 0 && !fixed {
+				if d < time.Minute/2 || d >= time.Minute {
+					t.Fatalf("second heartbeat not staggered: %v", d)
+				}
+			} else if d != time.Minute {
+				t.Fatalf("unexpected interval %v, fixed=%v", waits, fixed)
+			}
+		}
+	}
+}
+
+func TestHeartbeatOverloadRespectsRetryAfter(t *testing.T) {
+	requests := 0
+	c := client{sessionToken: "test-session", baseURL: "http://demo.invalid", http: &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/access/heartbeat" || r.Header.Get("Authorization") != "Bearer test-session" {
+			t.Fatal("must retry the same session")
+		}
+		requests++
+		if requests == 1 {
+			return &http.Response{StatusCode: 503, Header: http.Header{"Retry-After": {"1"}},
+				Body: io.NopCloser(strings.NewReader(`{"code":503,"reason":"service_overloaded","retryable":true}`))}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":200,"data":{"online":true}}`))}, nil
+	})}}
+	var waits []time.Duration
+	var states []bool
+	loop := heartbeatLoop{
+		interval: time.Minute,
+		send: func(ctx context.Context) (heartbeatResult, error) {
+			return postJSONContext[heartbeatResult](ctx, c, "/access/heartbeat", nil)
+		},
+		wait: func(_ context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			return nil
+		},
+		onState: func(b heartbeatResult) { states = append(states, b.Online) },
+	}
+	if err := loop.run(t.Context(), 1); err != nil || requests != 2 || !slices.Equal(states, []bool{false, true}) {
+		t.Fatalf("requests=%d states=%v err=%v", requests, states, err)
+	}
+	if len(waits) != 1 || waits[0] < time.Second || waits[0] > 2*time.Second {
+		t.Fatalf("overload retry delay %v", waits)
+	}
+}
+
+func TestHeartbeatOverloadFailClosed(t *testing.T) {
+	for _, tc := range []struct {
+		status, code int
+		retryable    bool
+		hint         string
+	}{
+		{403, 503, true, "1"},
+		{503, 403, true, "1"},
+		{503, 503, false, "1"},
+		{503, 503, true, "17"},
+		{503, 503, true, "-1"},
+	} {
+		resp := &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": {tc.hint}}}
+		err := responseError(resp, commonResponse{Code: tc.code, Reason: "service_overloaded", Retryable: &tc.retryable})
+		var failure *requestError
+		if !errors.As(err, &failure) || failure.retry {
+			t.Fatalf("unexpected retry for %+v", tc)
+		}
 	}
 }

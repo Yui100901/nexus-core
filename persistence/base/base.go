@@ -85,6 +85,17 @@ func InitDB(cfg global.DBConnectConfig) (*gorm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error to get sqlDB: %s", err)
 	}
+	// SQLite has one writer. Queue on database/sql before competing for the
+	// file lock. A pointer distinguishes an omitted limit from an explicit 0.
+	if cfg.DBType == "sqlite" {
+		one := 1
+		if cfg.MaxOpenConns == nil {
+			cfg.MaxOpenConns = &one
+		}
+		if cfg.MaxIdleConns == nil {
+			cfg.MaxIdleConns = &one
+		}
+	}
 	err = ConfigureSQLDB(sqlDB, cfg.MaxOpenConns, cfg.MaxIdleConns, cfg.ConnMaxLifetimeMinutes)
 	if err != nil {
 		return nil, fmt.Errorf("error to configure db: %s", err)
@@ -180,34 +191,59 @@ func databaseConfig() *gorm.Config {
 	return &gorm.Config{Logger: logger.Discard}
 }
 
+// DSN pragmas run on every connection, including replacements after expiry.
+// Recognize both "_pragma=name(value)" and "_pragma=main.name=value".
+func defaultPragma(params url.Values, name, value string) {
+	for _, pragma := range params["_pragma"] {
+		if i := strings.IndexAny(pragma, "=("); i >= 0 {
+			pragma = pragma[:i]
+		}
+		key := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(pragma)), "main.")
+		if key == name {
+			return
+		}
+	}
+	params.Add("_pragma", name+"("+value+")")
+}
+
 func InitDatabaseSqlite(cfg global.DBConnectConfig) (*gorm.DB, error) {
-	// if dsn is a file path, ensure parent directories exist
-	if cfg.DBPath != ":memory:" {
-		dir := filepath.Dir(cfg.DBPath)
-		if dir != "." && dir != "" {
+	path, query, _ := strings.Cut(cfg.DBPath, "?")
+	params, err := url.ParseQuery(query)
+	if err != nil {
+		return nil, fmt.Errorf("invalid SQLite options: %w", err)
+	}
+	filename, uri := strings.CutPrefix(path, "file:")
+	if uri {
+		filename, err = url.PathUnescape(filename)
+		if err != nil {
+			return nil, fmt.Errorf("invalid SQLite filename: %w", err)
+		}
+	}
+	fileDB := filename != "" && filename != ":memory:" && params.Get("mode") != "memory"
+	writable := fileDB && params.Get("mode") != "ro" && !params.Has("immutable")
+	if writable {
+		if dir := filepath.Dir(filename); dir != "." {
 			if err := os.MkdirAll(dir, 0755); err != nil {
-				return nil, fmt.Errorf("failed to create directories for db path %s: %w", dir, err)
+				return nil, fmt.Errorf("create SQLite directory: %w", err)
 			}
 		}
 	}
-
-	dsn := cfg.DBPath
-	if global.DatabaseSeatsEnabled() {
-		// Concurrent DEFERRED transactions can read the same snapshot, then
-		// fail the read-to-write upgrade immediately even with busy_timeout.
-		// Reserve the writer before reading, without replaying any callbacks.
-		path, query, _ := strings.Cut(dsn, "?")
-		params, err := url.ParseQuery(query)
-		if err != nil {
-			return nil, fmt.Errorf("invalid SQLite options: %w", err)
-		}
-		if !params.Has("_txlock") {
-			params.Set("_txlock", "immediate")
-		}
-		if !strings.Contains(strings.ToLower(strings.Join(params["_pragma"], " ")), "busy_timeout") {
-			params.Add("_pragma", "busy_timeout(2500)")
-		}
-		dsn = path + "?" + params.Encode()
+	shared := global.DatabaseSeatsEnabled()
+	// Concurrent registrations can otherwise read the same snapshot and
+	// immediately fail the DEFERRED read-to-write upgrade, even with a timeout.
+	if (writable || shared) && !params.Has("_txlock") {
+		params.Set("_txlock", "immediate")
+	}
+	if shared {
+		defaultPragma(params, "busy_timeout", "2500")
+	}
+	if writable {
+		defaultPragma(params, "journal_mode", "WAL")
+		defaultPragma(params, "synchronous", "FULL")
+	}
+	dsn := path
+	if len(params) != 0 {
+		dsn += "?" + params.Encode()
 	}
 	db, err := gorm.Open(sqlite.Open(dsn), databaseConfig())
 	if err != nil {
