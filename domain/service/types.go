@@ -46,15 +46,18 @@ type BatchCreateLicenseCommand struct {
 }
 
 type LicenseData struct {
-	ID             uint    `json:"id"`
-	ProductID      uint    `json:"product_id"`
-	LicenseKeyHint string  `json:"license_key_hint"`
-	ValidityHours  int     `json:"validity_hours"`
-	Status         int     `json:"status"`
-	Remark         *string `json:"remark"`
-	MaxNodes       int     `json:"max_nodes"`
-	MaxConcurrent  int     `json:"max_concurrent"`
-	FeatureMask    string  `json:"feature_mask"`
+	ID               uint       `json:"id"`
+	ProductID        uint       `json:"product_id"`
+	LicenseKeyHint   string     `json:"license_key_hint"`
+	ValidityHours    int        `json:"validity_hours"`
+	ActivatedAt      *time.Time `json:"activated_at"`
+	ExpiredAt        *time.Time `json:"expired_at"`
+	CurrentNodeCount int        `json:"current_node_count"`
+	Status           int        `json:"status"`
+	Remark           *string    `json:"remark"`
+	MaxNodes         int        `json:"max_nodes"`
+	MaxConcurrent    int        `json:"max_concurrent"`
+	FeatureMask      string     `json:"feature_mask"`
 }
 
 // IssuedLicenseData is returned only by successful issuance, never by a read.
@@ -65,10 +68,11 @@ type IssuedLicenseData struct {
 
 type UpdateLicenseCommand struct {
 	ID            uint
-	MaxNodes      int
-	MaxConcurrent int
-	FeatureMask   string
+	MaxNodes      *int
+	MaxConcurrent *int
+	FeatureMask   *string
 	Remark        *string
+	ClearRemark   bool
 }
 
 type RestoreLicenseCommand struct {

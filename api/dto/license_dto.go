@@ -1,7 +1,11 @@
 package dto
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
 )
 
 type BatchCreateLicenseCommand struct {
@@ -56,22 +60,55 @@ type LookupLicenseCommand struct {
 }
 
 type LicenseData struct {
-	ID             uint    `json:"id"`               // 许可证ID
-	ProductID      uint    `json:"product_id"`       // 产品ID
-	LicenseKeyHint string  `json:"license_key_hint"` // 脱敏标识
-	ValidityHours  int     `json:"validity_hours"`   // 有效时长（小时）
-	Status         int     `json:"status"`           // 状态
-	Remark         *string `json:"remark"`           // 备注
+	ID               uint       `json:"id"`               // 许可证ID
+	ProductID        uint       `json:"product_id"`       // 产品ID
+	LicenseKeyHint   string     `json:"license_key_hint"` // 脱敏标识
+	ValidityHours    int        `json:"validity_hours"`   // 有效时长（小时）
+	ActivatedAt      *time.Time `json:"activated_at"`
+	ExpiredAt        *time.Time `json:"expired_at"`
+	CurrentNodeCount int        `json:"current_node_count"`
+	MaxNodes         int        `json:"max_nodes"`
+	MaxConcurrent    int        `json:"max_concurrent"`
+	FeatureMask      string     `json:"feature_mask"`
+	Status           int        `json:"status"` // 状态
+	Remark           *string    `json:"remark"` // 备注
 }
 
 // UpdateLicenseCommand 更新许可证的命令对象
-// @Description Command to update a license
+// @Description 仅更新提供的字段，至少提交一项。备注可用 null 清除，其他字段不接受 null。
 type UpdateLicenseCommand struct {
-	ID            uint    `json:"id"` // 许可证ID
-	MaxNodes      int     `json:"max_nodes"`
-	MaxConcurrent int     `json:"max_concurrent"`
-	FeatureMask   string  `json:"feature_mask"`
-	Remark        *string `json:"remark"` // 备注
+	ID            uint    `json:"id,omitempty"`                             // 兼容旧入口。PATCH 以路径为准
+	MaxNodes      *int    `json:"max_nodes,omitempty" minimum:"0"`          // 最大节点数，0 表示不限
+	MaxConcurrent *int    `json:"max_concurrent,omitempty" minimum:"0"`     // 最大并发数，0 表示不限
+	FeatureMask   *string `json:"feature_mask,omitempty"`                   // 空字符串清除功能掩码
+	Remark        *string `json:"remark,omitempty" extensions:"x-nullable"` // null 清除备注，空字符串保存为空字符串
+	ClearRemark   bool    `json:"-"`
+}
+
+// 普通指针无法区分字段缺失与 JSON null。保留类型校验，并单独处理显式 null。
+func (cmd *UpdateLicenseCommand) UnmarshalJSON(data []byte) error {
+	type fields UpdateLicenseCommand
+	var decoded fields
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	for field, value := range raw {
+		if string(value) != "null" {
+			continue
+		}
+		switch strings.ToLower(field) {
+		case "remark":
+			decoded.ClearRemark = true
+		case "max_nodes", "max_concurrent", "feature_mask", "id":
+			return fmt.Errorf("%s must not be null", field)
+		}
+	}
+	*cmd = UpdateLicenseCommand(decoded)
+	return nil
 }
 
 // UpdateLicenseStatusCommand 更新许可证状态的命令对象

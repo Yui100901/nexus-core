@@ -68,7 +68,7 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 // @Param page query int false "Page"
 // @Param page_size query int false "Page Size"
 // @Param limit query int false "Limit"
-// @Success 200 {object} api.CommonResponse
+// @Success 200 {object} api.CommonResponse{data=[]dto.LicenseData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /licenses [get]
@@ -144,7 +144,7 @@ func (c *LicenseController) CreateLicense(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param id path uint true "License ID"
-// @Success 200 {object} api.CommonResponse
+// @Success 200 {object} api.CommonResponse{data=dto.LicenseData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Router /licenses/{id} [get]
@@ -174,7 +174,7 @@ func retiredLicenseKeyURL(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param body body dto.LookupLicenseCommand true "License lookup"
-// @Success 200 {object} api.CommonResponse
+// @Success 200 {object} api.CommonResponse{data=dto.LicenseData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Router /licenses/lookup [post]
@@ -225,7 +225,9 @@ func (c *LicenseController) RevokeLicense(ctx *gin.Context) {
 // @Tags licenses
 // @Accept json
 // @Produce json
+// @Param id path uint true "License ID"
 // @Param body body dto.UpdateLicenseCommand true "Update License"
+// @Failure 404 {object} api.CommonResponse
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
@@ -236,7 +238,12 @@ func (c *LicenseController) UpdateLicense(ctx *gin.Context) {
 		BadRequest(ctx, err.Error())
 		return
 	}
-	if id, err := UintParamOrQuery(ctx, "id"); err == nil {
+	if ctx.Param("id") != "" || ctx.Query("id") != "" {
+		id, err := UintParamOrQuery(ctx, "id")
+		if err != nil {
+			BadRequest(ctx, err.Error())
+			return
+		}
 		cmd.ID = id
 	}
 	if cmd.ID == 0 {
@@ -250,6 +257,7 @@ func (c *LicenseController) UpdateLicense(ctx *gin.Context) {
 		MaxConcurrent: cmd.MaxConcurrent,
 		FeatureMask:   cmd.FeatureMask,
 		Remark:        cmd.Remark,
+		ClearRemark:   cmd.ClearRemark,
 	}); err != nil {
 		HandleError(ctx, err)
 		return
@@ -301,7 +309,7 @@ func (c *LicenseController) RenewLicense(ctx *gin.Context) {
 // @Tags licenses
 // @Accept json
 // @Produce json
-// @Param body body dto.UpdateLicenseCommand true "CleanLicenseBindings"
+// @Param id path uint true "License ID"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse

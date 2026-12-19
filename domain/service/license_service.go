@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 //
@@ -182,37 +183,65 @@ func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseC
 	return toLicenseData(ToEntityLicense(&license)), nil
 }
 
-// UpdateLicense 更新许可证信息
+// UpdateLicense 只写入已提供的字段。校验失败时不执行任何 SQL。
 func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCommand) error {
-	id := cmd.ID
-	if id == 0 {
+	if cmd.ID == 0 {
 		return ErrBadRequest("id is required")
 	}
-	if cmd.MaxNodes < 0 {
-		return ErrBadRequest("max_nodes must be greater than or equal to 0")
+	updates := make(map[string]any)
+	if cmd.MaxNodes != nil {
+		if *cmd.MaxNodes < 0 {
+			return ErrBadRequest("max_nodes must be greater than or equal to 0")
+		}
+		updates["max_nodes"] = *cmd.MaxNodes
 	}
-	if cmd.MaxConcurrent < 0 {
-		return ErrBadRequest("max_concurrent must be greater than or equal to 0")
+	if cmd.MaxConcurrent != nil {
+		if *cmd.MaxConcurrent < 0 {
+			return ErrBadRequest("max_concurrent must be greater than or equal to 0")
+		}
+		updates["max_concurrent"] = *cmd.MaxConcurrent
 	}
-	updates := map[string]interface{}{
-		"max_nodes":      cmd.MaxNodes,
-		"max_concurrent": cmd.MaxConcurrent,
-		"feature_mask":   cmd.FeatureMask,
-		"remark":         cmd.Remark,
+	if cmd.FeatureMask != nil {
+		updates["feature_mask"] = *cmd.FeatureMask
 	}
-	result := global.DB.WithContext(ctx).Model(&model.License{}).Where("id = ?", id).Updates(updates)
-	if result.Error != nil {
-		return WrapInternal("update license failed", result.Error)
+	if cmd.ClearRemark && cmd.Remark != nil {
+		return ErrBadRequest("cannot set and clear remark together")
 	}
-	if result.RowsAffected == 0 {
-		return ErrNotFound("license not found")
+	if cmd.ClearRemark {
+		updates["remark"] = nil
+	} else if cmd.Remark != nil {
+		updates["remark"] = *cmd.Remark
 	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "license", id, "update", map[string]interface{}{
-		"max_nodes":      cmd.MaxNodes,
-		"max_concurrent": cmd.MaxConcurrent,
-		"feature_mask":   cmd.FeatureMask,
+	if len(updates) == 0 {
+		return ErrBadRequest("at least one license field is required")
+	}
+
+	audit := make(map[string]any, len(updates))
+	for name, value := range updates {
+		if name == "remark" {
+			audit["remark_changed"] = true
+			continue
+		}
+		audit[name] = value
+	}
+	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.License{}).Where("id = ?", cmd.ID).Updates(updates)
+		if result.Error != nil {
+			return WrapInternal("update license failed", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			// MySQL may report zero affected rows when a patch repeats the current values.
+			var count int64
+			if err := tx.Model(&model.License{}).Where("id = ?", cmd.ID).Count(&count).Error; err != nil {
+				return WrapInternal("get license failed", err)
+			}
+			if count == 0 {
+				return ErrNotFound("license not found")
+			}
+			return nil
+		}
+		return recordAuditLog(ctx, tx, "license", cmd.ID, "update", audit)
 	})
-	return nil
 }
 
 // RemoveBindings 移除许可证的所有绑定关系
@@ -286,12 +315,14 @@ func (s *LicenseService) GetLicenseDataByKey(ctx context.Context, key string) (*
 }
 
 func (s *LicenseService) ListLicenses(ctx context.Context, cmd ListLicensesCommand) ([]LicenseData, error) {
+	return listLicensesAt(ctx, cmd, time.Now())
+}
+
+// 过滤与响应复用同一时间快照，避免在遍历结果时跨越到期点。
+func listLicensesAt(ctx context.Context, cmd ListLicensesCommand, now time.Time) ([]LicenseData, error) {
 	query := global.DB.WithContext(ctx).Model(&model.License{}).Order("id DESC")
 	if cmd.ProductID != nil {
 		query = query.Where("product_id = ?", *cmd.ProductID)
-	}
-	if cmd.Status != nil {
-		query = query.Where("status = ?", *cmd.Status)
 	}
 	if cmd.LicenseKeySuffix != nil {
 		if !licenseSuffixPattern.MatchString(*cmd.LicenseKeySuffix) {
@@ -299,25 +330,80 @@ func (s *LicenseService) ListLicenses(ctx context.Context, cmd ListLicensesComma
 		}
 		query = query.Where("license_key LIKE ?", "%"+*cmd.LicenseKeySuffix)
 	}
-	if cmd.Limit > 0 {
-		query = query.Limit(cmd.Limit)
-	}
-	if cmd.Offset > 0 {
-		query = query.Offset(cmd.Offset)
-	}
-
-	var licenses []model.License
-	if err := query.Find(&licenses).Error; err != nil {
+	licenses, err := findLicensesAt(query, now, cmd.Status, cmd.Offset, cmd.Limit)
+	if err != nil {
 		return nil, WrapInternal("list licenses failed", err)
 	}
 
 	data := make([]LicenseData, 0, len(licenses))
 	for i := range licenses {
-		entityLicense := ToEntityLicense(&licenses[i])
-		entityLicense.Status = entityLicense.CalculateStatus(time.Now())
-		data = append(data, *toLicenseData(entityLicense))
+		license := ToEntityLicense(&licenses[i])
+		license.Status = license.CalculateStatus(now)
+		data = append(data, *toLicenseData(license))
 	}
 	return data, nil
+}
+
+// findLicensesAt mirrors License.CalculateStatus. Inactive and revoked are
+// authoritative. For both other stored states expiry alone decides membership.
+func findLicensesAt(query *gorm.DB, now time.Time, status *int, offset, limit int) ([]model.License, error) {
+	if status != nil {
+		target := entity.LicenseStatus(*status)
+		switch target {
+		case entity.StatusActive, entity.StatusExpired:
+			query = query.Where("status IN ?", []int{int(entity.StatusActive), int(entity.StatusExpired)})
+			if query.Dialector.Name() == "sqlite" {
+				return sqliteLicensesAt(query, now, target, offset, limit)
+			}
+			if target == entity.StatusExpired {
+				query = query.Where("expired_at < ?", now)
+			} else {
+				query = query.Where("expired_at IS NULL OR expired_at >= ?", now)
+			}
+		default:
+			query = query.Where("status = ?", *status)
+		}
+	}
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	if offset > 0 {
+		query = query.Offset(offset)
+	}
+	var licenses []model.License
+	err := query.Find(&licenses).Error
+	return licenses, err
+}
+
+// SQLite stores timestamps as text with offsets. Lexical comparison can
+// misorder instants and SQLite date functions lose sub-millisecond precision.
+// Stream candidates through the same driver decoder used by detail reads.
+// Count only matching rows toward the page and stop once the page is full.
+func sqliteLicensesAt(query *gorm.DB, now time.Time, target entity.LicenseStatus, offset, limit int) ([]model.License, error) {
+	rows, err := query.Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var licenses []model.License
+	for rows.Next() {
+		var row model.License
+		if err := query.ScanRows(rows, &row); err != nil {
+			return nil, err
+		}
+		if ToEntityLicense(&row).CalculateStatus(now) != target {
+			continue
+		}
+		if offset > 0 {
+			offset--
+			continue
+		}
+		licenses = append(licenses, row)
+		if limit > 0 && len(licenses) == limit {
+			break
+		}
+	}
+	return licenses, rows.Err()
 }
 
 // CleanInvalidLicense 删除所有过期的许可证，同时删除节点许可证绑定
@@ -325,24 +411,27 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context) error {
 	removed := make(map[uint]bool)
 	match := func(key *monitor.OnlineNodeKey) bool { return removed[key.LicenseID] }
 	return releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
-		var expiredLicenses []model.License
-
-		// 查询所有已过期或被吊销的许可证
-		if err := tx.Where("(expired_at IS NOT NULL AND expired_at < ?) OR status IN (?, ?)",
-			time.Now(), entity.StatusExpired, entity.StatusRevoked).
-			Find(&expiredLicenses).Error; err != nil {
+		// 与已过期筛选使用相同的判定，避免时区偏移误删仍然有效的授权。
+		now := time.Now()
+		expired := int(entity.StatusExpired)
+		query := tx.Model(&model.License{}).Select("id", "status", "expired_at").Clauses(clause.Locking{Strength: "UPDATE"})
+		rows, err := findLicensesAt(query, now, &expired, 0, 0)
+		if err != nil {
 			return err
 		}
-
-		if len(expiredLicenses) == 0 {
-			return nil // 没有无效的许可证
-		}
-
-		// 提取所有无效许可证的 ID
 		var ids []uint
-		for _, lic := range expiredLicenses {
-			ids = append(ids, lic.ID)
-			removed[lic.ID] = true
+		if err := tx.Model(&model.License{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("status = ?", entity.StatusRevoked).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		for _, id := range ids {
+			removed[id] = true
 		}
 
 		// 删除节点绑定关系
@@ -424,14 +513,17 @@ func toIssuedLicenseData(license *model.License) *IssuedLicenseData {
 
 func toLicenseData(license *entity.License) *LicenseData {
 	return &LicenseData{
-		ID:             license.ID,
-		ProductID:      license.ProductID,
-		LicenseKeyHint: licenseKeyHint(license.LicenseKey),
-		ValidityHours:  license.ValidityHours,
-		Status:         int(license.Status),
-		Remark:         license.Remark,
-		MaxNodes:       license.MaxNodes,
-		MaxConcurrent:  license.MaxConcurrent,
-		FeatureMask:    license.FeatureMask,
+		ID:               license.ID,
+		ProductID:        license.ProductID,
+		LicenseKeyHint:   licenseKeyHint(license.LicenseKey),
+		ValidityHours:    license.ValidityHours,
+		ActivatedAt:      license.ActivatedAt,
+		ExpiredAt:        license.ExpiredAt,
+		CurrentNodeCount: license.CurrentNodeCount,
+		Status:           int(license.Status),
+		Remark:           license.Remark,
+		MaxNodes:         license.MaxNodes,
+		MaxConcurrent:    license.MaxConcurrent,
+		FeatureMask:      license.FeatureMask,
 	}
 }

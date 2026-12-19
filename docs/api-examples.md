@@ -92,7 +92,9 @@ curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080
 
 单发及批量发放仅在创建响应中返回完整 Key，请立即安全保存。查询仅提供脱敏尾号，详见[凭据交付与迁移](license-key-handling.md)。
 
-查询、更新、续期、吊销和恢复：
+列表与详情的 `activated_at`、`expired_at` 返回实际时间，未激活时均为 `null`。`current_node_count` 统计绑定数。按 `status` 查询时，服务先用同一时刻判断实际状态，再分页。状态值为 0 未激活、1 有效、2 已过期、3 已吊销。
+
+更新时只发送需要改变的字段。以下示例先只修改备注，再单独调整配额与功能掩码。两个上限显式传 0 表示不限，负数和空对象会被拒绝。用 `remark: null` 清除备注，用 `feature_mask: ""` 清除功能掩码。
 
 ```bash
 curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" http://localhost:8080/licenses/1
@@ -100,6 +102,10 @@ curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" 'http://localhost:8080/licens
 curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/licenses/lookup \
   -H "Content-Type: application/json" \
   -d '{"license_key":"YOUR_LICENSE_KEY"}'
+
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X PATCH http://localhost:8080/licenses/1 \
+  -H "Content-Type: application/json" \
+  -d '{"remark": "已核对订阅"}'
 
 curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X PATCH http://localhost:8080/licenses/1 \
   -H "Content-Type: application/json" \

@@ -2,11 +2,11 @@
 import { onMounted, onUnmounted, reactive, ref } from 'vue';
 import { Copy, Edit3, KeyRound, Plus, RefreshCw, Save, Trash2, X } from 'lucide-vue-next';
 import { api } from '../api/client';
-import type { IssuedLicenseData, LicenseData } from '../api/types';
+import type { IssuedLicenseData, LicenseData, LicensePatch } from '../api/types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import { errorMessage, notifyError, notifySuccess } from '../composables/useToast';
-import { licenseStatusLabel, statusTone } from '../utils/status';
+import { formatDate, licenseStatusLabel, statusTone } from '../utils/status';
 
 const loading = ref(false);
 const error = ref('');
@@ -130,12 +130,18 @@ async function createLicense(batch = false) {
 }
 
 async function saveLicense() {
-  const ok = await run(() => api.updateLicense(editForm.id, {
-    max_nodes: editForm.max_nodes,
-    max_concurrent: editForm.max_concurrent,
-    feature_mask: editForm.feature_mask,
-    remark: editForm.remark || null,
-  }), true);
+  const original = selected.value;
+  if (!original) return;
+  const changes: LicensePatch = {};
+  if (editForm.max_nodes !== original.max_nodes) changes.max_nodes = editForm.max_nodes;
+  if (editForm.max_concurrent !== original.max_concurrent) changes.max_concurrent = editForm.max_concurrent;
+  if (editForm.feature_mask !== (original.feature_mask ?? '')) changes.feature_mask = editForm.feature_mask;
+  if (editForm.remark !== (original.remark ?? '')) changes.remark = editForm.remark || null;
+  if (!Object.keys(changes).length) {
+    closeLicenseDialog();
+    return;
+  }
+  const ok = await run(() => api.updateLicense(original.id, changes), true);
   if (ok) closeLicenseDialog();
 }
 
@@ -207,7 +213,7 @@ onUnmounted(() => {
       </form>
     </div>
 
-    <section class="panel">
+    <section class="panel license-list">
       <div class="panel-head">
         <h2>License 列表</h2>
         <button class="icon-button" title="刷新 License 列表" @click="loadLicenses"><RefreshCw :size="16" /></button>
@@ -235,9 +241,11 @@ onUnmounted(() => {
             <th>产品</th>
             <th>Key 尾号</th>
             <th>状态</th>
-            <th>节点</th>
+            <th>绑定 / 上限</th>
             <th>并发</th>
             <th>有效小时</th>
+            <th>激活时间</th>
+            <th>到期时间</th>
             <th>操作</th>
           </tr>
         </thead>
@@ -247,9 +255,11 @@ onUnmounted(() => {
             <td>{{ license.product_id }}</td>
             <td>{{ license.license_key_hint || '****' }}</td>
             <td><StatusBadge :label="licenseStatusLabel(license.status)" :tone="statusTone(license.status, 'license')" /></td>
-            <td>{{ license.max_nodes }}</td>
-            <td>{{ license.max_concurrent }}</td>
+            <td>{{ license.current_node_count ?? '-' }} / {{ license.max_nodes === 0 ? '不限' : license.max_nodes }}</td>
+            <td>{{ license.max_concurrent === 0 ? '不限' : license.max_concurrent }}</td>
             <td>{{ license.validity_hours }}</td>
+            <td>{{ formatDate(license.activated_at) }}</td>
+            <td>{{ formatDate(license.expired_at) }}</td>
             <td>
               <div class="button-row wrap">
                 <button class="secondary-button" type="button" @click="openLicenseDialog(license)"><Edit3 :size="15" /> 编辑</button>
@@ -260,7 +270,7 @@ onUnmounted(() => {
             </td>
           </tr>
           <tr v-if="!licenses.length">
-            <td colspan="8" class="empty-cell">{{ loading ? '加载中' : '暂无 License' }}</td>
+            <td colspan="10" class="empty-cell">{{ loading ? '加载中' : '暂无 License' }}</td>
           </tr>
         </tbody>
       </table>
@@ -291,8 +301,8 @@ onUnmounted(() => {
           <button class="icon-button" type="button" title="关闭" @click="closeLicenseDialog"><X :size="16" /></button>
         </div>
         <div class="grid two compact">
-          <label>最大节点<input v-model.number="editForm.max_nodes" type="number" min="0" /></label>
-          <label>最大并发<input v-model.number="editForm.max_concurrent" type="number" min="0" /></label>
+          <label>最大节点<input v-model.number="editForm.max_nodes" type="number" min="0" required /></label>
+          <label>最大并发<input v-model.number="editForm.max_concurrent" type="number" min="0" required /></label>
         </div>
         <label>功能掩码<input v-model="editForm.feature_mask" placeholder="control" /></label>
         <label>备注<input v-model="editForm.remark" /></label>
@@ -319,3 +329,13 @@ onUnmounted(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.license-list {
+  overflow-x: auto;
+}
+
+.license-list th {
+  white-space: nowrap;
+}
+</style>
