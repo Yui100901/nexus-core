@@ -30,6 +30,12 @@ const docTemplate = `{
                 "summary": "Client heartbeat",
                 "parameters": [
                     {
+                        "type": "string",
+                        "description": "Bearer access session when license_key is omitted",
+                        "name": "Authorization",
+                        "in": "header"
+                    },
+                    {
                         "description": "Heartbeat",
                         "name": "body",
                         "in": "body",
@@ -48,6 +54,24 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
@@ -94,6 +118,24 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
@@ -1449,6 +1491,70 @@ const docTemplate = `{
                 }
             }
         },
+        "/node-bindings/session": {
+            "delete": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "access"
+                ],
+                "summary": "Revoke one device access session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Bearer administrator token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "Target binding",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.UnbindCommand"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/node-capabilities": {
             "get": {
                 "consumes": [
@@ -2735,6 +2841,14 @@ const docTemplate = `{
                 "message": {
                     "description": "响应消息",
                     "type": "string"
+                },
+                "reason": {
+                    "description": "注册或心跳失败时的稳定原因",
+                    "type": "string"
+                },
+                "retryable": {
+                    "description": "能否在退避后重试，重试期间无使用授权",
+                    "type": "boolean"
                 }
             }
         },
@@ -2983,11 +3097,10 @@ const docTemplate = `{
             }
         },
         "dto.HeartbeatCommand": {
-            "description": "Heartbeat payload from client containing device and license info",
+            "description": "Supply either license_key or an access session in the Authorization header.",
             "type": "object",
             "required": [
                 "device_code",
-                "license_key",
                 "product_id",
                 "version_code"
             ],
@@ -3030,6 +3143,10 @@ const docTemplate = `{
                 "product_id": {
                     "description": "产品ID",
                     "type": "integer"
+                },
+                "request_session": {
+                    "description": "是否申请短期接入会话",
+                    "type": "boolean"
                 },
                 "version_code": {
                     "description": "产品版本号",

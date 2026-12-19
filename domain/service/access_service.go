@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"nexus-core/domain/entity"
 	"nexus-core/global"
@@ -32,6 +33,7 @@ type AutoBindResult struct {
 
 // HeartbeatResult 携带本次准入使用的授权快照，空掩码也必须返回。
 type HeartbeatResult struct {
+	SessionExpiresAt   *time.Time             `json:"session_expires_at,omitempty"`
 	NodeID             uint                   `json:"node_id"`
 	LicenseID          uint                   `json:"license_id"`
 	ProductID          uint                   `json:"product_id"`
@@ -55,10 +57,10 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			return WrapInternal("get license failed", err)
 		}
 		if license == nil {
-			return ErrBadRequest("invalid license")
+			return accessDenied(ErrorKindBadRequest, "license_invalid", "invalid license")
 		}
 		if license.ProductID != productID {
-			return Forbiddenf("license does not support product id %d", productID)
+			return accessDenied(ErrorKindForbidden, "product_mismatch", fmt.Sprintf("license does not support product id %d", productID))
 		}
 
 		//验证产品版本支持
@@ -67,13 +69,13 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			return WrapInternal("get product failed", err)
 		}
 		if product == nil {
-			return ErrBadRequest("invalid product")
+			return accessDenied(ErrorKindBadRequest, "product_invalid", "invalid product")
 		}
 		if err := requireEnabledProduct(product.Status); err != nil {
 			return err
 		}
 		if !product.CheckVersionSupportedByCode(versionCode) {
-			return ErrBadRequest("version not supported")
+			return accessDenied(ErrorKindBadRequest, "version_unsupported", "version not supported")
 		}
 
 		// 检查许可证状态
@@ -83,12 +85,14 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 		case entity.StatusInactive:
 			//尝试激活许可证
 			if !license.Activate(time.Now()) || !license.IsActive() {
-				return ErrConflict("license activation failed")
+				return accessDenied(ErrorKindConflict, "activation_failed", "license activation failed")
 			}
 			toActivate = true
 		case entity.StatusActive:
-		case entity.StatusExpired, entity.StatusRevoked:
-			return ErrConflict("license not available")
+		case entity.StatusExpired:
+			return accessDenied(ErrorKindConflict, "license_expired", "license not available")
+		case entity.StatusRevoked:
+			return accessDenied(ErrorKindConflict, "license_revoked", "license not available")
 		}
 
 		// 检查当前绑定数量是否超过 MaxNodes
@@ -109,7 +113,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			}
 			node.Status = entity.NodeStatusNormal
 		} else if !node.IsValid() {
-			return ErrForbidden("invalid node")
+			return invalidAccessNode(node.Status)
 		}
 
 		bound, err := bindNodeToLicense(ctx, tx, node.ID, license, productID)
@@ -130,7 +134,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 				return WrapInternal("update license activation failed", result.Error)
 			}
 			if result.RowsAffected != 1 {
-				return ErrConflict("license changed during activation, retry registration")
+				return accessDenied(ErrorKindConflict, "registration_changed", "license changed during activation, retry registration")
 			}
 			license.LifecycleVersion++
 		}
@@ -150,6 +154,11 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			HeartbeatInterval:  int(heartbeatInterval / time.Second),
 			BindingEstablished: bound,
 		}
+		if cmd.RequestSession {
+			if err := issueAccessSession(tx, result, cmd.PreviousSession); err != nil {
+				return err
+			}
+		}
 		if ControlEnabled() {
 			token, err := issueControlToken(tx, node.ID, license.ID, cmd.NodeToken)
 			if err != nil {
@@ -158,8 +167,9 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			result.NodeToken = token
 		}
 		return recordAuditLog(ctx, tx, "node", node.ID, "register", map[string]interface{}{
-			"license_id": license.ID,
-			"product_id": productID,
+			"session_issued": cmd.RequestSession,
+			"license_id":     license.ID,
+			"product_id":     productID,
 		})
 	}); err != nil {
 		return nil, err
@@ -167,9 +177,27 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 	return result, nil
 }
 
+func invalidAccessNode(status int) error {
+	if status == entity.NodeStatusBanned {
+		return accessDenied(ErrorKindForbidden, "node_banned", "invalid node")
+	}
+	return accessDenied(ErrorKindForbidden, "node_inactive", "invalid node")
+}
+
 // Heartbeat 处理心跳逻辑
 func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, productID uint, versionCode string, licenseKey string) (*HeartbeatResult, error) {
-	binding, err := confirmHeartbeat(ctx, deviceCode, productID, versionCode, licenseKey)
+	return s.heartbeat(ctx, deviceCode, productID, versionCode, licenseKey, "")
+}
+
+func (s *AccessService) HeartbeatSession(ctx context.Context, deviceCode string, productID uint, versionCode, token string) (*HeartbeatResult, error) {
+	if token == "" {
+		return nil, invalidAccessSession()
+	}
+	return s.heartbeat(ctx, deviceCode, productID, versionCode, "", token)
+}
+
+func (s *AccessService) heartbeat(ctx context.Context, deviceCode string, productID uint, versionCode, licenseKey, sessionToken string) (*HeartbeatResult, error) {
+	binding, err := confirmHeartbeat(ctx, deviceCode, productID, versionCode, licenseKey, sessionToken)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +208,7 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 	if err != nil {
 		log.Printf("pending control summary unavailable for node %d", binding.NodeID)
 	}
-	return &HeartbeatResult{
+	result := &HeartbeatResult{
 		NodeID:             binding.NodeID,
 		LicenseID:          binding.license.ID,
 		ProductID:          binding.license.ProductID,
@@ -189,7 +217,12 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 		ExpiredAt:          binding.license.ExpiredAt,
 		Online:             true,
 		PendingControl:     pendingControl,
-	}, nil
+	}
+	if sessionToken != "" {
+		expires := time.Unix(0, binding.SessionExpiresNS).UTC()
+		result.SessionExpiresAt = &expires
+	}
+	return result, nil
 }
 
 // 复用已通过校验的同一份授权，避免二次读取拼出不一致的版本与权益。
@@ -198,34 +231,32 @@ type confirmedHeartbeat struct {
 	license *entity.License
 }
 
-func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, versionCode, licenseKey string) (*confirmedHeartbeat, error) {
+func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, versionCode, licenseKey, sessionToken string) (*confirmedHeartbeat, error) {
 	seatLifecycle.RLock()
 	defer seatLifecycle.RUnlock()
 
-	product, err := GetProductEntityByID(ctx, global.DB.WithContext(ctx), productID)
+	db := global.DB.WithContext(ctx)
+	product, err := GetProductEntityByID(ctx, db, productID)
 	if err != nil {
 		return nil, WrapInternal("get product failed", err)
 	}
 	if product == nil {
-		return nil, ErrBadRequest("invalid product")
+		return nil, accessDenied(ErrorKindBadRequest, "product_invalid", "invalid product")
 	}
 	if err := requireEnabledProduct(product.Status); err != nil {
 		return nil, err
 	}
 	if !product.CheckVersionSupportedByCode(versionCode) {
-		return nil, ErrBadRequest("product version not supported")
+		return nil, accessDenied(ErrorKindBadRequest, "version_unsupported", "product version not supported")
 	}
 
-	license, err := GetLicenseEntityByKey(ctx, global.DB.WithContext(ctx), licenseKey)
+	license, err := heartbeatLicense(ctx, db, productID, licenseKey, sessionToken)
 	if err != nil {
-		return nil, WrapInternal("get license failed", err)
-	}
-	if license == nil {
-		return nil, ErrBadRequest("invalid license")
+		return nil, err
 	}
 
 	if license.ProductID != productID {
-		return nil, ErrForbidden("product not supported")
+		return nil, accessDenied(ErrorKindForbidden, "product_mismatch", "product not supported")
 	}
 
 	admission := &seatAdmissions[license.ID%uint(len(seatAdmissions))]
@@ -238,70 +269,92 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	currentStatus := license.CalculateStatus(time.Now())
 	switch currentStatus {
 	case entity.StatusInactive:
-		return nil, ErrConflict("license not active")
+		return nil, accessDenied(ErrorKindConflict, "license_inactive", "license not active")
 	case entity.StatusActive:
 	case entity.StatusExpired:
 		monitor.GlobalMonitor.ExpireDue()
-		return nil, ErrConflict("license expired")
+		return nil, accessDenied(ErrorKindConflict, "license_expired", "license expired")
 	case entity.StatusRevoked:
-		return nil, ErrForbidden("invalid license")
+		return nil, accessDenied(ErrorKindForbidden, "license_revoked", "invalid license")
 	}
 
-	node, err := GetNodeEntityByCode(ctx, global.DB.WithContext(ctx), deviceCode)
+	node, err := GetNodeEntityByCode(ctx, db, deviceCode)
 	if err != nil {
 		return nil, WrapInternal("get node failed", err)
 	}
+	if sessionToken != "" && node == nil {
+		return nil, invalidAccessSession()
+	}
 	if node == nil {
-		return nil, ErrNotFound("node not found")
+		return nil, accessDenied(ErrorKindNotFound, "node_not_found", "node not found")
 	}
 	if node.Status == entity.NodeStatusForcedOffline {
-		return nil, ErrForbidden("node forced offline")
+		return nil, accessDenied(ErrorKindForbidden, "node_forced_offline", "node forced offline")
 	}
 	if !node.IsValid() {
-		return nil, ErrForbidden("invalid node")
+		return nil, invalidAccessNode(node.Status)
 	}
 
 	var binding model.NodeLicenseBinding
-	err = global.DB.WithContext(ctx).Where("node_id = ? AND license_id = ?", node.ID, license.ID).First(&binding).Error
+	err = db.Where("node_id = ? AND license_id = ?", node.ID, license.ID).First(&binding).Error
+	if sessionToken != "" && (errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && binding.SessionTokenHash != sessionDigest(sessionToken))) {
+		return nil, invalidAccessSession()
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrNotFound("binding not found")
+		return nil, accessDenied(ErrorKindNotFound, "binding_missing", "binding not found")
 	}
 	if err != nil {
 		return nil, WrapInternal("check binding failed", err)
 	}
 	if binding.Status != int(entity.BindingStatusBound) {
-		return nil, ErrConflict("binding not bound")
+		return nil, accessDenied(ErrorKindConflict, "binding_unbound", "binding not bound")
 	}
 
 	seat := monitor.NewOnlineNodeKey(productID, node.ID, license.ID)
 	monitor.GlobalMonitor.ExpireDue()
 	if !license.ValidateConcurrentLimit(monitor.GlobalStat.CountOtherSeats(seat)) {
-		return nil, ErrConflict("maximum concurrent exceeded")
+		return nil, accessDenied(ErrorKindConflict, "seat_limit_reached", "maximum concurrent exceeded")
 	}
 
 	// Publish only after a successful write. No reservation or prior deadline
 	// needs to be rolled back on cancellation or failure.
 	now := time.Now()
-	result := global.DB.WithContext(ctx).Model(&model.Node{}).
-		Where("id = ? AND status = ?", node.ID, entity.NodeStatusNormal).
-		Updates(map[string]interface{}{
-			"last_seen_at": now,
-			"online_at":    gorm.Expr("COALESCE(online_at, ?)", now),
-		})
-	if result.Error != nil {
-		return nil, WrapInternal("update node heartbeat failed", result.Error)
+	commitHeartbeat := func(tx *gorm.DB) error {
+		if sessionToken != "" {
+			if err := refreshAccessSession(tx, &binding, sessionToken, now); err != nil {
+				return err
+			}
+		}
+		result := tx.Model(&model.Node{}).
+			Where("id = ? AND status = ?", node.ID, entity.NodeStatusNormal).
+			Updates(map[string]interface{}{
+				"last_seen_at": now,
+				"online_at":    gorm.Expr("COALESCE(online_at, ?)", now),
+			})
+		if result.Error != nil {
+			return WrapInternal("update node heartbeat failed", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			// MySQL may report zero changes for two writes in one timestamp tick.
+			var matched int64
+			if err := tx.Model(&model.Node{}).
+				Where("id = ? AND status = ? AND last_seen_at >= ?", node.ID, entity.NodeStatusNormal, now.Truncate(time.Second)).
+				Count(&matched).Error; err != nil {
+				return WrapInternal("verify node heartbeat failed", err)
+			}
+			if matched == 0 {
+				return accessDenied(ErrorKindConflict, "node_inactive", "node is no longer active")
+			}
+		}
+		return nil
 	}
-	if result.RowsAffected == 0 {
-		// MySQL may report zero changes for two writes in one timestamp tick.
-		var matched int64
-		if err := global.DB.WithContext(ctx).Model(&model.Node{}).
-			Where("id = ? AND status = ? AND last_seen_at >= ?", node.ID, entity.NodeStatusNormal, now.Truncate(time.Second)).
-			Count(&matched).Error; err != nil {
-			return nil, WrapInternal("verify node heartbeat failed", err)
-		}
-		if matched == 0 {
-			return nil, ErrConflict("node is no longer active")
-		}
+	if sessionToken != "" {
+		err = db.Transaction(commitHeartbeat)
+	} else {
+		err = commitHeartbeat(db)
+	}
+	if err != nil {
+		return nil, err
 	}
 	monitor.GlobalMonitor.HeartBeatUntil(seat.Key(), seatTimeout, license.ExpiredAt)
 	return &confirmedHeartbeat{NodeLicenseBinding: &binding, license: license}, nil

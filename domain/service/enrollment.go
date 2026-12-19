@@ -59,6 +59,7 @@ func unbindFields() map[string]interface{} {
 	return map[string]interface{}{
 		"status": entity.BindingStatusUnbound, "is_bound": false,
 		"unbound_at": time.Now(), "control_token_hash": "",
+		"session_token_hash": "", "session_expires_ns": 0,
 	}
 }
 

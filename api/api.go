@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"nexus-core/domain/service"
@@ -17,9 +18,11 @@ import (
 // CommonResponse 定义统一的API响应格式
 // 用于标准化接口返回的数据结构
 type CommonResponse struct {
-	Code    int         `json:"code"`           // 业务状态码
-	Message string      `json:"message"`        // 响应消息
-	Data    interface{} `json:"data,omitempty"` // 响应数据，可选
+	Code      int         `json:"code"`                // 业务状态码
+	Message   string      `json:"message"`             // 响应消息
+	Data      interface{} `json:"data,omitempty"`      // 响应数据，可选
+	Reason    string      `json:"reason,omitempty"`    // 注册或心跳失败时的稳定原因
+	Retryable *bool       `json:"retryable,omitempty"` // 能否在退避后重试，重试期间无使用授权
 }
 
 // APIResponse 兼容历史 swagger 注释中使用的 APIResponse 名称，避免文档与代码不一致
@@ -85,19 +88,44 @@ func HandleError(ctx *gin.Context, err error) {
 	if err == nil {
 		return
 	}
+	res := serviceFailure(err)
+	ctx.JSON(res.Code, res)
+}
+
+func serviceFailure(err error) CommonResponse {
+	var code int
 	switch service.ErrorKindOf(err) {
 	case service.ErrorKindBadRequest:
-		BadRequest(ctx, err.Error())
+		code = CodeBadRequest
 	case service.ErrorKindNotFound:
-		NotFound(ctx, err.Error())
+		code = CodeNotFound
 	case service.ErrorKindForbidden:
-		Forbidden(ctx, err.Error())
+		code = CodeForbidden
 	case service.ErrorKindConflict:
-		Conflict(ctx, err.Error())
+		code = CodeConflict
 	default:
 		// A database error may contain a credential or a bound SQL parameter.
-		InternalError(ctx, "internal server error")
+		return CommonResponse{Code: CodeInternal, Message: "internal server error"}
 	}
+	return CommonResponse{Code: code, Message: err.Error()}
+}
+
+// Access failures expose retry policy without parsing human-readable messages.
+// Deny by default: a new business error is terminal until explicitly classified.
+func accessFailure(ctx *gin.Context, err error) {
+	res := serviceFailure(err)
+	var app *service.AppError
+	switch {
+	case res.Code == CodeInternal:
+		res.Reason = "service_unavailable"
+	case errors.As(err, &app) && app.Reason != "":
+		res.Reason = app.Reason
+	default:
+		res.Reason = string(service.ErrorKindOf(err))
+	}
+	retry := res.Reason == "service_unavailable" || res.Reason == "seat_limit_reached" || res.Reason == "registration_changed"
+	res.Retryable = &retry
+	ctx.JSON(res.Code, res)
 }
 
 func UintParamOrQuery(ctx *gin.Context, name string) (uint, error) {

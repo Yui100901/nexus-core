@@ -123,11 +123,11 @@ func requireEnabledProduct(status entity.ProductStatus) error {
 	case entity.ProductStatusEnabled:
 		return nil
 	case entity.ProductStatusDisabled:
-		return ErrForbidden("product disabled")
+		return accessDenied(ErrorKindForbidden, "product_disabled", "product disabled")
 	case entity.ProductStatusDeprecated:
-		return ErrForbidden("product deprecated")
+		return accessDenied(ErrorKindForbidden, "product_deprecated", "product deprecated")
 	default:
-		return ErrForbidden("product unavailable")
+		return accessDenied(ErrorKindForbidden, "product_unavailable", "product unavailable")
 	}
 }
 
@@ -175,6 +175,11 @@ func (s *ProductService) UpdateProduct(ctx context.Context, cmd UpdateProductCom
 		if cmd.Status != nil {
 			audit["previous_status"] = before.Status
 			audit["status"] = *cmd.Status
+			if entity.ProductStatus(*cmd.Status) != entity.ProductStatusEnabled {
+				if err := clearAccessSessions(tx.Where("product_id = ?", cmd.ID)); err != nil {
+					return err
+				}
+			}
 		}
 		return recordAuditLog(ctx, tx, "product", cmd.ID, "update", audit)
 	}

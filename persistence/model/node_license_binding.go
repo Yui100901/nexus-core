@@ -10,6 +10,8 @@ import "time"
 // NodeLicenseBinding 节点绑定关系
 type NodeLicenseBinding struct {
 	BaseModel
+	SessionTokenHash string     `json:"-" gorm:"size:64;index"`
+	SessionExpiresNS int64      `json:"-" gorm:"column:session_expires_ns;not null;default:0"`
 	ControlTokenHash string     `json:"-" gorm:"size:64;index"`
 	NodeID           uint       `gorm:"uniqueIndex:idx_node_license;index;not null"`     // 节点唯一标识 Node.ID
 	LicenseID        uint       `gorm:"uniqueIndex:idx_node_license;index;not null"`     // 对应 License.ID

@@ -6,14 +6,18 @@ import (
 )
 
 type AccessCommand struct {
-	NodeToken   string `json:"-"`
-	DeviceCode  string
-	LicenseKey  string
-	ProductID   uint
-	VersionCode string
+	RequestSession  bool
+	PreviousSession string `json:"-"`
+	NodeToken       string `json:"-"`
+	DeviceCode      string
+	LicenseKey      string `json:"-"`
+	ProductID       uint
+	VersionCode     string
 }
 
 type RegisterResult struct {
+	SessionToken       string     `json:"session_token,omitempty"`
+	SessionExpiresAt   *time.Time `json:"session_expires_at,omitempty"`
 	NodeToken          string     `json:"node_token,omitempty"`
 	NodeID             uint       `json:"node_id"`
 	LicenseID          uint       `json:"license_id"`

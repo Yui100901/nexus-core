@@ -92,6 +92,12 @@ definitions:
       message:
         description: 响应消息
         type: string
+      reason:
+        description: 注册或心跳失败时的稳定原因
+        type: string
+      retryable:
+        description: 能否在退避后重试，重试期间无使用授权
+        type: boolean
     type: object
   dto.AddBindingCommand:
     properties:
@@ -261,7 +267,7 @@ definitions:
     - version_id
     type: object
   dto.HeartbeatCommand:
-    description: Heartbeat payload from client containing device and license info
+    description: Supply either license_key or an access session in the Authorization header.
     properties:
       device_code:
         description: 设备唯一识别码
@@ -277,7 +283,6 @@ definitions:
         type: string
     required:
     - device_code
-    - license_key
     - product_id
     - version_code
     type: object
@@ -292,6 +297,9 @@ definitions:
       product_id:
         description: 产品ID
         type: integer
+      request_session:
+        description: 是否申请短期接入会话
+        type: boolean
       version_code:
         description: 产品版本号
         type: string
@@ -666,6 +674,10 @@ paths:
       - application/json
       description: 成功心跳返回同一授权的 feature_mask、entitlement_version 和 expired_at。空字符串清空权益，同一绑定只应用较新版本。
       parameters:
+      - description: Bearer access session when license_key is omitted
+        in: header
+        name: Authorization
+        type: string
       - description: Heartbeat
         in: body
         name: body
@@ -681,6 +693,18 @@ paths:
             $ref: '#/definitions/api.CommonResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.CommonResponse'
         "500":
@@ -711,6 +735,18 @@ paths:
             $ref: '#/definitions/api.CommonResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.CommonResponse'
         "500":
@@ -1587,6 +1623,48 @@ paths:
       summary: Add node binding
       tags:
       - nodes
+  /node-bindings/session:
+    delete:
+      consumes:
+      - application/json
+      parameters:
+      - description: Bearer administrator token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Target binding
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.UnbindCommand'
+      produces:
+      - application/json
+      responses:
+        '200':
+          description: OK
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        '400':
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        '401':
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        '404':
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        '500':
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: Revoke one device access session
+      tags:
+      - access
   /node-capabilities:
     get:
       consumes:

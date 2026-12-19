@@ -90,6 +90,7 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 	defer seatLifecycle.Unlock()
 	now := time.Now()
 	license := ToEntityLicense(row)
+	wasExpired := row.ExpiredAt != nil && !row.ExpiredAt.After(now)
 	license.Renew(now, cmd.ExtraHours)
 	err = db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).
@@ -105,6 +106,11 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 		}
 		if result.RowsAffected != 1 {
 			return errStaleLicense
+		}
+		if wasExpired || license.Status == entity.StatusExpired {
+			if err := clearAccessSessions(tx.Where("license_id = ?", license.ID)); err != nil {
+				return err
+			}
 		}
 		if cmd.OperationID != "" {
 			entry := model.LicenseRenewal{LicenseID: cmd.ID, OperationID: cmd.OperationID, ExtraHours: cmd.ExtraHours}
@@ -126,7 +132,7 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 	}
 	// A deadline more than one idle window away cannot cap any current seat.
 	window := now.Add(seatTimeout)
-	if row.ExpiredAt != nil && !row.ExpiredAt.After(now) {
+	if wasExpired {
 		monitor.GlobalMonitor.ReleaseMatching(licenseSeats(row.ID))
 	} else if (row.ExpiredAt != nil && row.ExpiredAt.Before(window)) ||
 		(license.ExpiredAt != nil && license.ExpiredAt.Before(window)) {

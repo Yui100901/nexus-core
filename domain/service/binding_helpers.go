@@ -79,13 +79,15 @@ func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *e
 				"bound_at":           &now,
 				"unbound_at":         nil,
 				"control_token_hash": "",
+				"session_token_hash": "",
+				"session_expires_ns": 0,
 				"updated_at":         now,
 			})
 		if result.Error != nil {
 			return false, WrapInternal("update binding failed", result.Error)
 		}
 		if result.RowsAffected != 1 {
-			return false, ErrConflict("binding changed, retry registration")
+			return false, accessDenied(ErrorKindConflict, "registration_changed", "binding changed, retry registration")
 		}
 	}
 
@@ -101,7 +103,7 @@ func incrementLicenseNodeCount(ctx context.Context, tx *gorm.DB, licenseID uint)
 		return WrapInternal("update license node count failed", result.Error)
 	}
 	if result.RowsAffected == 0 {
-		return ErrConflict("license has reached max nodes")
+		return accessDenied(ErrorKindConflict, "binding_limit_reached", "license has reached max nodes")
 	}
 	return nil
 }

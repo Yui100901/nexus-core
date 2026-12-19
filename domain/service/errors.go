@@ -17,6 +17,7 @@ const (
 
 type AppError struct {
 	Kind    ErrorKind
+	Reason  string // Stable access protocol reason. Messages remain display-only.
 	Message string
 	Err     error
 }
@@ -47,6 +48,10 @@ func ErrorKindOf(err error) ErrorKind {
 		return appErr.Kind
 	}
 	return ErrorKindInternal
+}
+
+func accessDenied(kind ErrorKind, reason, message string) error {
+	return &AppError{Kind: kind, Reason: reason, Message: message}
 }
 
 func ErrBadRequest(message string) error {
