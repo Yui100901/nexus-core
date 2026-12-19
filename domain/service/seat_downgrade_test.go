@@ -142,3 +142,25 @@ func TestSharedSeatDowngradeAfterUpgrade(t *testing.T) {
 	requireSeatSuccess(t, f.setConcurrency(1))
 	f.expectOnline(t, "a")
 }
+
+func TestSharedSeatDowngradeRepairLegacyOverage(t *testing.T) {
+	t.Setenv("NEXUS_SEAT_MODE", "database")
+	f := newFlowFixture(t, 3, 3, 24)
+	for _, code := range []string{"a", "b", "c"} {
+		f.register(t, code)
+		requireSeatSuccess(t, f.beat(code))
+	}
+	// The previous server accepted a smaller quota without retiring leases.
+	requireSeatSuccess(t, f.db.Exec("UPDATE license SET max_concurrent = 1 WHERE id = ?", f.license.ID).Error)
+	requireSeatSuccess(t, f.db.Exec("ALTER TABLE node_license_binding DROP COLUMN seat_started_ns").Error)
+	for range 2 {
+		base.AutoMigrate(f.db)
+		f.expectOnline(t, "a")
+		requireSeatSuccess(t, f.beat("a"))
+		assertAppErrorKind(t, f.beat("b"), ErrorKindConflict)
+		assertAppErrorKind(t, f.beat("c"), ErrorKindConflict)
+	}
+	requireSeatSuccess(t, f.setConcurrency(3))
+	requireSeatSuccess(t, f.beat("c"))
+	f.expectOnline(t, "a", "c")
+}
