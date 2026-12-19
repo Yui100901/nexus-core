@@ -1,5 +1,12 @@
 basePath: /
 definitions:
+  dto.UpdateNodeStatusCommand:
+    properties:
+      node_id:
+        type: integer
+      reason:
+        type: string
+    type: object
   dto.LicenseData:
     properties:
       activated_at:
@@ -492,6 +499,80 @@ info:
   title: Nexus Core API
   version: 0.0.1
 paths:
+  /nodes/{id}/restore-online:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Node ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Optional reason
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/dto.UpdateNodeStatusCommand'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: Restore a forced-offline node
+      tags:
+      - nodes
+  /nodes/{id}/force-offline:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Node ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Optional reason
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/dto.UpdateNodeStatusCommand'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: Force a normal or offline node offline
+      tags:
+      - nodes
   /access/heartbeat:
     post:
       consumes:
@@ -1492,13 +1573,8 @@ paths:
     delete:
       consumes:
       - application/json
-      parameters:
-      - description: '{\'
-        in: body
-        name: body
-        required: true
-        schema:
-          type: object
+      description: Returns the number removed in data.deleted. Repeating this operation
+        is safe.
       produces:
       - application/json
       responses:
@@ -1514,7 +1590,7 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.CommonResponse'
-      summary: Delete a node
+      summary: Delete nodes with no active bindings
       tags:
       - nodes
   /node-control/ws:
@@ -1576,6 +1652,48 @@ paths:
       tags:
       - nodes
   /nodes:
+    get:
+      consumes:
+      - application/json
+      parameters:
+      - description: Device code fuzzy filter
+        in: query
+        name: device_code
+        type: string
+      - description: Node status
+        in: query
+        name: status
+        type: integer
+      - description: Page
+        in: query
+        name: page
+        type: integer
+      - description: Page Size
+        in: query
+        name: page_size
+        type: integer
+      - description: Limit
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: List nodes
+      tags:
+      - nodes
     post:
       consumes:
       - application/json
@@ -1609,12 +1727,11 @@ paths:
       consumes:
       - application/json
       parameters:
-      - description: '{\'
-        in: body
-        name: body
+      - description: Node ID
+        in: path
+        name: id
         required: true
-        schema:
-          type: object
+        type: integer
       produces:
       - application/json
       responses:
@@ -1707,6 +1824,11 @@ paths:
         name: id
         required: true
         type: integer
+      - description: Optional reason
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/dto.UpdateNodeStatusCommand'
       produces:
       - application/json
       responses:
@@ -1720,6 +1842,10 @@ paths:
             $ref: '#/definitions/api.CommonResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.CommonResponse'
       summary: Ban a node
@@ -1735,6 +1861,11 @@ paths:
         name: id
         required: true
         type: integer
+      - description: Optional reason
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/dto.UpdateNodeStatusCommand'
       produces:
       - application/json
       responses:
@@ -1748,6 +1879,10 @@ paths:
             $ref: '#/definitions/api.CommonResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.CommonResponse'
       summary: Unban a node

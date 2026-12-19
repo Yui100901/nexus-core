@@ -12,14 +12,32 @@ import (
 
 func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *entity.License, productID uint) (bool, error) {
 	var binding model.NodeLicenseBinding
-	err := tx.WithContext(ctx).
+	// The pair is unique even for legacy soft-deleted rows. Only a live,
+	// bound row is an idempotent registration.
+	err := tx.WithContext(ctx).Unscoped().
 		Where("node_id = ? AND license_id = ?", nodeID, license.ID).
 		First(&binding).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, WrapInternal("get binding failed", err)
 	}
-	if err == nil && binding.Status == int(entity.BindingStatusBound) {
+	if err == nil && !binding.DeletedAt.Valid && binding.Status == int(entity.BindingStatusBound) {
 		return false, nil
+	}
+
+	if binding.DeletedAt.Valid {
+		// Older versions could leave the cached count out of sync with a
+		// hidden binding. Repair only this license before checking its limit.
+		var live int64
+		if err := tx.Model(&model.NodeLicenseBinding{}).
+			Where("license_id = ? AND status = ?", license.ID, entity.BindingStatusBound).Count(&live).Error; err != nil {
+			return false, WrapInternal("count active bindings failed", err)
+		}
+		if int(live) != license.CurrentNodeCount {
+			if err := tx.Model(&model.License{}).Where("id = ?", license.ID).Update("current_node_count", live).Error; err != nil {
+				return false, WrapInternal("repair license node count failed", err)
+			}
+			license.CurrentNodeCount = int(live)
+		}
 	}
 
 	if err := incrementLicenseNodeCount(ctx, tx, license.ID); err != nil {
@@ -42,27 +60,32 @@ func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *e
 	} else {
 		// A new enrollment may reuse a binding row. Never inherit an old
 		// endpoint or outstanding command from the previous enrollment.
-		if binding.ControlTokenHash != "" {
-			if err := tx.WithContext(ctx).Model(&model.NodeServiceCapability{}).Where("binding_id = ?", binding.ID).
-				Updates(map[string]interface{}{"binding_id": 0, "status": NodeCapabilityStatusDisabled}).Error; err != nil {
-				return false, WrapInternal("clear previous control capability failed", err)
-			}
-			if err := tx.WithContext(ctx).Model(&model.ControlCommand{}).
-				Where("binding_id = ? AND status IN ?", binding.ID, []int{ControlCommandStatusPending, ControlCommandStatusSent, ControlCommandStatusRunning}).
-				Update("binding_id", 0).Error; err != nil {
-				return false, WrapInternal("clear previous control command failed", err)
-			}
+		if err := tx.WithContext(ctx).Model(&model.NodeServiceCapability{}).Where("binding_id = ?", binding.ID).
+			Updates(map[string]interface{}{"binding_id": 0, "status": NodeCapabilityStatusDisabled}).Error; err != nil {
+			return false, WrapInternal("clear previous control capability failed", err)
 		}
-		if err := tx.WithContext(ctx).Model(&binding).Updates(map[string]interface{}{
-			"product_id":         productID,
-			"status":             entity.BindingStatusBound,
-			"is_bound":           true,
-			"bound_at":           &now,
-			"unbound_at":         nil,
-			"control_token_hash": "",
-			"updated_at":         now,
-		}).Error; err != nil {
-			return false, WrapInternal("update binding failed", err)
+		if err := tx.WithContext(ctx).Model(&model.ControlCommand{}).
+			Where("binding_id = ? AND status IN ?", binding.ID, []int{ControlCommandStatusPending, ControlCommandStatusSent, ControlCommandStatusRunning}).
+			Update("binding_id", 0).Error; err != nil {
+			return false, WrapInternal("clear previous control command failed", err)
+		}
+		result := tx.WithContext(ctx).Unscoped().Model(&model.NodeLicenseBinding{}).
+			Where("id = ? AND (deleted_at IS NOT NULL OR status = ?)", binding.ID, entity.BindingStatusUnbound).
+			Updates(map[string]interface{}{
+				"deleted_at":         nil,
+				"product_id":         productID,
+				"status":             entity.BindingStatusBound,
+				"is_bound":           true,
+				"bound_at":           &now,
+				"unbound_at":         nil,
+				"control_token_hash": "",
+				"updated_at":         now,
+			})
+		if result.Error != nil {
+			return false, WrapInternal("update binding failed", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return false, ErrConflict("binding changed, retry registration")
 		}
 	}
 

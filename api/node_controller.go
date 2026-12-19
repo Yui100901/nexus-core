@@ -232,7 +232,7 @@ func (c *NodeController) Unbind(ctx *gin.Context) {
 // @Tags nodes
 // @Accept json
 // @Produce json
-// @Param body body object true "{\"id\": <node id>}"
+// @Param id path uint true "Node ID"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
@@ -265,6 +265,8 @@ func (c *NodeController) DeleteNode(ctx *gin.Context) {
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
+// @Param body body dto.UpdateNodeStatusCommand false "Optional reason"
+// @Failure 409 {object} api.CommonResponse
 // @Router /nodes/{id}/ban [post]
 func (c *NodeController) BanNode(ctx *gin.Context) {
 	cmd, ok := c.nodeStatusCommandFromParamOrBody(ctx)
@@ -290,6 +292,8 @@ func (c *NodeController) BanNode(ctx *gin.Context) {
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
+// @Param body body dto.UpdateNodeStatusCommand false "Optional reason"
+// @Failure 409 {object} api.CommonResponse
 // @Router /nodes/{id}/unban [post]
 func (c *NodeController) UnbanNode(ctx *gin.Context) {
 	cmd, ok := c.nodeStatusCommandFromParamOrBody(ctx)
@@ -306,6 +310,18 @@ func (c *NodeController) UnbanNode(ctx *gin.Context) {
 	SuccessMsg(ctx, "node unbanned")
 }
 
+// ForceOfflineNode Force a normal or offline node offline
+// @Summary Force a normal or offline node offline
+// @Tags nodes
+// @Accept json
+// @Produce json
+// @Param id path uint true "Node ID"
+// @Param body body dto.UpdateNodeStatusCommand false "Optional reason"
+// @Success 200 {object} api.CommonResponse
+// @Failure 400 {object} api.CommonResponse
+// @Failure 404 {object} api.CommonResponse
+// @Failure 409 {object} api.CommonResponse
+// @Router /nodes/{id}/force-offline [post]
 func (c *NodeController) ForceOfflineNode(ctx *gin.Context) {
 	cmd, ok := c.nodeStatusCommandFromParamOrBody(ctx)
 	if !ok {
@@ -321,6 +337,18 @@ func (c *NodeController) ForceOfflineNode(ctx *gin.Context) {
 	SuccessMsg(ctx, "node forced offline")
 }
 
+// RestoreOnlineNode Restore a forced-offline node
+// @Summary Restore a forced-offline node
+// @Tags nodes
+// @Accept json
+// @Produce json
+// @Param id path uint true "Node ID"
+// @Param body body dto.UpdateNodeStatusCommand false "Optional reason"
+// @Success 200 {object} api.CommonResponse
+// @Failure 400 {object} api.CommonResponse
+// @Failure 404 {object} api.CommonResponse
+// @Failure 409 {object} api.CommonResponse
+// @Router /nodes/{id}/restore-online [post]
 func (c *NodeController) RestoreOnlineNode(ctx *gin.Context) {
 	cmd, ok := c.nodeStatusCommandFromParamOrBody(ctx)
 	if !ok {
@@ -338,18 +366,21 @@ func (c *NodeController) RestoreOnlineNode(ctx *gin.Context) {
 
 func (c *NodeController) nodeStatusCommandFromParamOrBody(ctx *gin.Context) (dto.UpdateNodeStatusCommand, bool) {
 	var cmd dto.UpdateNodeStatusCommand
-	id, err := UintParamOrQuery(ctx, "id")
-	if err == nil {
-		cmd.NodeID = id
-		if ctx.Request.ContentLength > 0 {
-			_ = ctx.ShouldBindJSON(&cmd)
-			cmd.NodeID = id
+	if ctx.Request.ContentLength != 0 {
+		if err := ctx.ShouldBindJSON(&cmd); err != nil {
+			BadRequest(ctx, "invalid node status request")
+			return cmd, false
 		}
-		return cmd, true
 	}
-	if bindErr := ctx.ShouldBindJSON(&cmd); bindErr != nil {
-		BadRequest(ctx, err.Error())
-		return cmd, false
+	// Legacy routes take the ID in the body. A malformed path or a conflicting
+	// ID must never silently redirect an explicit unban to a different node.
+	if ctx.Param("id") != "" || ctx.Query("id") != "" {
+		id, err := UintParamOrQuery(ctx, "id")
+		if err != nil || id == 0 || cmd.NodeID != 0 && cmd.NodeID != id {
+			BadRequest(ctx, "invalid or conflicting node id")
+			return cmd, false
+		}
+		cmd.NodeID = id
 	}
 	if cmd.NodeID == 0 {
 		BadRequest(ctx, "node_id is required")
@@ -359,21 +390,22 @@ func (c *NodeController) nodeStatusCommandFromParamOrBody(ctx *gin.Context) (dto
 }
 
 // CleanUnboundNode 清理无任何绑定的节点
-// @Summary Delete a node
+// @Summary Delete nodes with no active bindings
+// @Description Returns the number removed in data.deleted. Repeating this operation is safe.
 // @Tags nodes
 // @Accept json
 // @Produce json
-// @Param body body object true "{\"id\": <node id>}"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /node-cleanups/unbound [delete]
 func (c *NodeController) CleanUnboundNode(ctx *gin.Context) {
-	if err := c.ns.CleanUnboundNode(ctx.Request.Context()); err != nil {
+	deleted, err := c.ns.CleanUnboundNodeCount(ctx.Request.Context())
+	if err != nil {
 		HandleError(ctx, err)
 		return
 	}
-	SuccessMsg(ctx, "node deleted")
+	Success(ctx, gin.H{"deleted": deleted})
 }
 
 // UpdateNode 更新节点基础信息
