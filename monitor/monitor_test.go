@@ -101,3 +101,18 @@ func TestMonitorBackgroundExpiry(t *testing.T) {
 		}
 	}
 }
+
+func TestMonitorLimitTiesAndExpiredLeases(t *testing.T) {
+	stat := NewOnlineStat()
+	m := NewMonitor(stat)
+	now := time.Now()
+	for _, id := range []string{"1|10|3", "1|2|3", "1|12|3", "1|10|4"} {
+		m.HeartBeat(id, time.Hour)
+		m.nodeMap[id].joinedAt = now
+	}
+	m.HeartBeat("1|1|3", -time.Second)
+	m.EnforceLicenseLimit(3, 1)
+	if stat.CountByLicense(3) != 1 || !stat.HasOnlineNode("1|2|3") || !stat.HasOnlineNode("1|10|4") || m.heap.Len() != 2 {
+		t.Fatal("tie did not preserve the lowest live node ID for just this license")
+	}
+}

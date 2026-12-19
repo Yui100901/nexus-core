@@ -163,7 +163,7 @@ func TestSharedSeatsAcrossProcesses(t *testing.T) {
 		t.Fatal("switching instances failed to refresh a single seat")
 	}
 	kill()
-	peer, _ = startSeatPeer(t)
+	peer, kill = startSeatPeer(t)
 	if beat(peer, key, loser) != 409 || check(1).Nodes[0].DeviceCode != winner {
 		t.Fatal("restart lost the last heartbeat")
 	}
@@ -187,11 +187,30 @@ func TestSharedSeatsAcrossProcesses(t *testing.T) {
 	doJSON(t, scenario.router, http.MethodDelete, "/node-bindings/session", revoke)
 	check(1)
 
+	// C joined first. Refresh it on the other process, restart that peer,
+	// then downgrade without disturbing C or waiting out the idle timeout.
+	path := "/licenses/" + uintString(scenario.licenseID)
+	doJSON(t, scenario.router, http.MethodPatch, path, map[string]any{"max_concurrent": 2})
+	if beat(local.URL, key, loser) != 200 || beat(peer, key, "c") != 200 {
+		t.Fatal("could not fill both seats")
+	}
+	check(2)
+	kill()
+	peer, _ = startSeatPeer(t)
+	doJSON(t, scenario.router, http.MethodPatch, path, map[string]any{"max_concurrent": 1})
+	if check(1).Nodes[0].DeviceCode != "c" || beat(peer, key, loser) != 409 || beat(peer, key, "c") != 200 {
+		t.Fatal("downgrade did not preserve the earliest active lease across processes")
+	}
+
 	// Exercise N and unlimited licenses over the same devices and connections.
+	var unlimitedID uint
 	for _, limit := range []int{2, 0} {
 		data := doJSON(t, scenario.router, http.MethodPost, "/licenses", map[string]any{
 			"product_id": scenario.productID, "validity_hours": 24, "max_nodes": 3, "max_concurrent": limit,
 		}).Data.(map[string]any)
+		if limit == 0 {
+			unlimitedID = uint(data["id"].(float64))
+		}
 		other := *scenario
 		other.licenseKey = data["license_key"].(string)
 		for _, code := range []string{"a", "b", "c"} {
@@ -213,5 +232,93 @@ func TestSharedSeatsAcrossProcesses(t *testing.T) {
 	if len(all.ByProduct) != 1 || all.ByProduct[0].Count != 6 || all.ByProduct[0].Key != strconv.FormatUint(uint64(scenario.productID), 10) ||
 		len(all.ByLicense) != 3 || all.ByLicense[0].Count != 1 || all.ByLicense[1].Count != 2 || all.ByLicense[2].Count != 3 {
 		t.Fatalf("incorrect aggregation: %+v", all)
+	}
+
+	// C holds the first seat on the original license and the last on the
+	// unlimited one. Reducing the latter must affect only that exact pair.
+	doJSON(t, scenario.router, http.MethodPatch, "/licenses/"+uintString(unlimitedID), map[string]any{"max_concurrent": 2})
+	if after := check(5); after.Nodes[0].LicenseID != scenario.licenseID || after.Nodes[0].DeviceCode != "c" {
+		t.Fatalf("downgrade affected a different license: %+v", after)
+	}
+}
+
+// Race registration and administrative writes against a different process.
+// A process-local seatLifecycle lock cannot protect this SQLite file.
+func TestSharedSeatConcurrentEnrollmentAndBan(t *testing.T) {
+	t.Setenv("NEXUS_SEAT_MODE", "database")
+	s := newSimpleProductScenario(t, 2, 1)
+	peer, kill := startSeatPeer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+	payload := func(device string) gin.H {
+		body := sessionBody(s, device)
+		body["license_key"] = s.licenseKey
+		return body
+	}
+	remote := func(path, device string) CommonResponse {
+		body, _ := json.Marshal(payload(device))
+		response, err := client.Post(peer+path, "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Errorf("peer %s: %v", path, err)
+			return CommonResponse{}
+		}
+		defer response.Body.Close()
+		var result CommonResponse
+		if err := json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != result.Code {
+			t.Errorf("peer %s status=%d code=%d err=%v", path, response.StatusCode, result.Code, err)
+		}
+		return result
+	}
+	pair := func(localPath string, body gin.H, peerPath, device string) (CommonResponse, CommonResponse) {
+		t.Helper()
+		done := make(chan CommonResponse, 1)
+		go func() { done <- remote(peerPath, device) }()
+		status, local, err := doJSONRaw(s.router, "POST", localPath, body)
+		other := <-done
+		if err != nil || local.Code != status {
+			t.Fatalf("local %s status=%d code=%d err=%v", localPath, status, local.Code, err)
+		}
+		return local, other
+	}
+	const register = "/access/register"
+	a, b := pair(register, payload("A"), register, "A")
+	if a.Code != 200 || b.Code != 200 {
+		t.Fatalf("concurrent same-device registration: %d, %d", a.Code, b.Code)
+	}
+	x, y := a.Data.(map[string]any), b.Data.(map[string]any)
+	if x["node_id"] != y["node_id"] || x["binding_established"] == y["binding_established"] {
+		t.Fatal("duplicate registration must create one binding on one node")
+	}
+	node := uint(x["node_id"].(float64))
+	a, b = pair(register, payload("B"), register, "C")
+	if a.Code == 409 {
+		a, b = b, a
+	}
+	if a.Code != 200 || b.Code != 409 || b.Reason != "binding_limit_reached" {
+		t.Fatalf("last binding: %d, %d (%s)", a.Code, b.Code, b.Reason)
+	}
+	if remote(sessionBeatPath, "A").Code != 200 {
+		t.Fatal("initial heartbeat failed")
+	}
+	ban, beat := pair("/nodes/"+uintString(node)+"/ban", gin.H{}, sessionBeatPath, "A")
+	// The ban can commit before preflight, between its reads, or before the
+	// epoch check. Only a heartbeat committed first may return success.
+	validBeat := beat.Code == 200 || (beat.Code == 403 && beat.Reason == "node_banned") ||
+		(beat.Code == 409 && (beat.Reason == "registration_changed" || beat.Reason == "node_inactive"))
+	if ban.Code != 200 || !validBeat {
+		t.Fatalf("concurrent ban=%d, heartbeat=%d (%s)", ban.Code, beat.Code, beat.Reason)
+	}
+	kill()
+	peer, _ = startSeatPeer(t)
+	if denied := remote(sessionBeatPath, "A"); denied.Code != 403 || denied.Reason != "node_banned" {
+		t.Fatal("restart lost the ban")
+	}
+	var count, bound, online, audits int
+	err := global.DB.Raw(`SELECT current_node_count,
+		(SELECT count(*) FROM node_license_binding WHERE license_id = license.id AND status = 1 AND deleted_at IS NULL),
+		(SELECT count(*) FROM node_license_binding WHERE license_id = license.id AND seat_until_ns > 0),
+		(SELECT count(*) FROM audit_log WHERE resource_type = 'node' AND resource_id = ? AND action = 'ban')
+		FROM license WHERE id = ?`, node, s.licenseID).Row().Scan(&count, &bound, &online, &audits)
+	if err != nil || count != 2 || bound != 2 || online != 0 || audits != 1 {
+		t.Fatalf("count=%d bound=%d online=%d bans=%d err=%v", count, bound, online, audits, err)
 	}
 }

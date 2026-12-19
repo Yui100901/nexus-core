@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"nexus-core/global"
+	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 	"regexp"
 	"strings"
@@ -251,7 +252,16 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 	if cmd.FeatureMask != nil {
 		updates["lifecycle_version"] = gorm.Expr("lifecycle_version + 1")
 	}
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// Serialize a new quota with the entire heartbeat, including the read of
+	// the previous limit. Never change the local monitor before commit.
+	limit := 0
+	if cmd.MaxConcurrent != nil {
+		limit = *cmd.MaxConcurrent
+		seatLifecycle.Lock()
+		defer seatLifecycle.Unlock()
+	}
+	shared := global.DatabaseSeatsEnabled()
+	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).Where("id = ?", cmd.ID).Updates(updates)
 		if result.Error != nil {
 			return WrapInternal("update license failed", result.Error)
@@ -267,8 +277,17 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 			}
 			return nil
 		}
+		if shared && limit > 0 {
+			if err := enforceSharedSeatLimit(tx, cmd.ID, limit); err != nil {
+				return err
+			}
+		}
 		return recordAuditLog(ctx, tx, "license", cmd.ID, "update", audit)
 	})
+	if err == nil && !shared && limit > 0 {
+		monitor.GlobalMonitor.EnforceLicenseLimit(cmd.ID, limit)
+	}
+	return err
 }
 
 // RemoveBindings 移除许可证的所有绑定关系

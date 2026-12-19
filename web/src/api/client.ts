@@ -217,8 +217,21 @@ export const api = {
   getLicenseByKey: (key: string) => request<LicenseData>('/licenses/lookup', { method: 'POST', ...jsonBody({ license_key: key }) }),
   updateLicense: (id: number, data: LicensePatch) =>
     request<string>(`/licenses/${id}`, { method: 'PATCH', ...jsonBody(data) }),
-  renewLicense: (id: number, extra_hours: number) =>
-    request<string>(`/licenses/${id}/renew`, { method: 'POST', ...jsonBody({ extra_hours }) }),
+  async renewLicense(id: number, extra_hours: number) {
+    // Keep an uncertain submission retryable even after a reload of this tab.
+    const key = `nexus-core-renew:${activeApiBase}:${id}:${extra_hours}`;
+    let operation_id = sessionStorage.getItem(key);
+    if (!operation_id) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      operation_id = 'admin-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+      sessionStorage.setItem(key, operation_id);
+    }
+    const result = await request<string>(`/licenses/${id}/renew`, {
+      method: 'POST', ...jsonBody({ extra_hours, operation_id }),
+    });
+    if (sessionStorage.getItem(key) === operation_id) sessionStorage.removeItem(key);
+    return result;
+  },
   revokeLicense: (id: number) => request<void>(`/licenses/${id}/revoke`, { method: 'POST' }),
   restoreLicense: (id: number) => request<LicenseData>(`/licenses/${id}/restore`, { method: 'POST' }),
   deleteLicense: (id: number) => request<string>(`/licenses/${id}`, { method: 'DELETE' }),

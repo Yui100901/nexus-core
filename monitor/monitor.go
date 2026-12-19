@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 )
@@ -49,6 +50,7 @@ func (s NodeState) String() string {
 type Node struct {
 	ID            string
 	Timeout       time.Duration
+	joinedAt      time.Time
 	lastHeartbeat time.Time
 	expiresAt     time.Time
 
@@ -61,6 +63,7 @@ func NewNode(id string, timeout time.Duration) *Node {
 	return &Node{
 		ID:            id,
 		Timeout:       timeout,
+		joinedAt:      now,
 		lastHeartbeat: now,
 		expiresAt:     now.Add(timeout),
 		index:         -1,
@@ -70,6 +73,9 @@ func NewNode(id string, timeout time.Duration) *Node {
 
 func (n *Node) Heartbeat() {
 	n.lastHeartbeat = time.Now()
+	if !n.lastHeartbeat.Before(n.expiresAt) {
+		n.joinedAt = n.lastHeartbeat
+	}
 	n.expiresAt = n.lastHeartbeat.Add(n.Timeout)
 }
 
@@ -276,6 +282,50 @@ func (m *Monitor) deathCheck(id string, n *Node, now time.Time) {
 	m.changeState(n, StateRemoved)
 }
 
+// EnforceLicenseLimit runs after the quota change commits, while admission is
+// blocked. Keep the oldest uninterrupted leases, regardless of refresh order.
+func (m *Monitor) EnforceLicenseLimit(licenseID uint, limit int) {
+	if limit <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.offlineCheck()
+	type seat struct {
+		node   *Node
+		nodeID uint
+	}
+	var seats []seat
+	for _, node := range *m.heap {
+		key, err := From(node.ID)
+		if err == nil && key.LicenseID == licenseID {
+			seats = append(seats, seat{node, key.NodeID})
+		}
+	}
+	if len(seats) <= limit {
+		return
+	}
+	sort.Slice(seats, func(i, j int) bool {
+		a, b := seats[i], seats[j]
+		if a.node.joinedAt.Equal(b.node.joinedAt) {
+			return a.nodeID < b.nodeID
+		}
+		return a.node.joinedAt.Before(b.node.joinedAt)
+	})
+	for _, excess := range seats[limit:] {
+		m.remove(excess.node)
+	}
+	m.wakeExpiryLoop()
+}
+
+func (m *Monitor) remove(node *Node) {
+	if node.index >= 0 {
+		heap.Remove(m.heap, node.index)
+	}
+	delete(m.nodeMap, node.ID)
+	m.changeState(node, StateRemoved)
+}
+
 // ReleaseMatching invalidates only the affected bindings after a committed
 // administrative change. Match must not block or call back into the monitor.
 func (m *Monitor) ReleaseMatching(match func(*OnlineNodeKey) bool) {
@@ -286,11 +336,7 @@ func (m *Monitor) ReleaseMatching(match func(*OnlineNodeKey) bool) {
 		if err != nil || !match(key) {
 			continue
 		}
-		if node.index >= 0 {
-			heap.Remove(m.heap, node.index)
-		}
-		delete(m.nodeMap, id)
-		m.changeState(node, StateRemoved)
+		m.remove(node)
 	}
 	m.wakeExpiryLoop()
 }

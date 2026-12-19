@@ -3,6 +3,7 @@ package base
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,24 @@ func AutoMigrate(db *gorm.DB) {
 		Updates(map[string]interface{}{"status": entity.NodeStatusBanned, "forced_offline_at": nil, "forced_offline_reason": nil}).Error; err != nil {
 		panic(fmt.Sprintf("failed to restore node bans: %v", err))
 	}
+	// A downgrade committed by an older server can leave too many active
+	// leases. Repair them atomically before serving any shared heartbeats.
+	if global.DatabaseSeatsEnabled() && db.Dialector.Name() == "sqlite" {
+		err := db.Exec(`
+			WITH ranked AS (
+				SELECT b.id, l.max_concurrent,
+					ROW_NUMBER() OVER (PARTITION BY b.license_id ORDER BY b.seat_started_ns, b.node_id) AS position
+				FROM node_license_binding b JOIN license l ON l.id = b.license_id
+				WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL AND l.max_concurrent > 0
+					AND b.status = ? AND b.seat_until_ns > ?
+			)
+			UPDATE node_license_binding SET seat_until_ns = 0, seat_epoch = seat_epoch + 1
+			WHERE id IN (SELECT id FROM ranked WHERE position > max_concurrent)`,
+			entity.BindingStatusBound, time.Now().UnixNano()).Error
+		if err != nil {
+			panic(fmt.Sprintf("failed to reconcile SQLite seats: %v", err))
+		}
+	}
 }
 
 func ConfigureSQLDB(sqlDB *sql.DB, maxOpenConns, maxIdleConns, connMaxLifetimeMinutes *int) error {
@@ -173,14 +192,22 @@ func InitDatabaseSqlite(cfg global.DBConnectConfig) (*gorm.DB, error) {
 	}
 
 	dsn := cfg.DBPath
-	// Set the busy handler on every connection, including reads before admission.
-	// Preserve a deployment's explicit SQLite timeout.
-	if global.DatabaseSeatsEnabled() && !strings.Contains(strings.ToLower(dsn), "busy_timeout") {
-		sep := "?"
-		if strings.Contains(dsn, "?") {
-			sep = "&"
+	if global.DatabaseSeatsEnabled() {
+		// Concurrent DEFERRED transactions can read the same snapshot, then
+		// fail the read-to-write upgrade immediately even with busy_timeout.
+		// Reserve the writer before reading, without replaying any callbacks.
+		path, query, _ := strings.Cut(dsn, "?")
+		params, err := url.ParseQuery(query)
+		if err != nil {
+			return nil, fmt.Errorf("invalid SQLite options: %w", err)
 		}
-		dsn += sep + "_pragma=busy_timeout(2500)"
+		if !params.Has("_txlock") {
+			params.Set("_txlock", "immediate")
+		}
+		if !strings.Contains(strings.ToLower(strings.Join(params["_pragma"], " ")), "busy_timeout") {
+			params.Add("_pragma", "busy_timeout(2500)")
+		}
+		dsn = path + "?" + params.Encode()
 	}
 	db, err := gorm.Open(sqlite.Open(dsn), databaseConfig())
 	if err != nil {

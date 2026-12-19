@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"nexus-core/domain/entity"
@@ -97,7 +98,12 @@ func commitSharedHeartbeat(db *gorm.DB, license *entity.License, binding *model.
 		result := tx.Model(&model.NodeLicenseBinding{}).
 			Where("id = ? AND node_id = ? AND product_id = ? AND license_id = ?", binding.ID, binding.NodeID, license.ProductID, license.ID).
 			Where("status = ? AND seat_epoch = ?", entity.BindingStatusBound, binding.SeatEpoch).
-			UpdateColumn("seat_until_ns", now.Add(seatTimeout).UnixNano())
+			UpdateColumns(map[string]any{
+				// Use the locked row, not the preflight copy. An expired or
+				// released lease rejoins at the back on its next admission.
+				"seat_started_ns": gorm.Expr("CASE WHEN seat_until_ns > ? THEN seat_started_ns ELSE ? END", now.UnixNano(), now.UnixNano()),
+				"seat_until_ns":   now.Add(seatTimeout).UnixNano(),
+			})
 		if result.Error != nil {
 			return WrapInternal("write shared seat failed", result.Error)
 		}
@@ -109,6 +115,32 @@ func commitSharedHeartbeat(db *gorm.DB, license *entity.License, binding *model.
 		*license = *live
 		return apply(tx)
 	}, opts)
+}
+
+// The license UPDATE already holds the admission write lock. Rows upgraded
+// with a live lease and no start time (zero) precede new arrivals, tied by ID.
+func enforceSharedSeatLimit(tx *gorm.DB, licenseID uint, limit int) error {
+	now, err := seatTime(tx)
+	if err != nil {
+		return err
+	}
+	var excess []uint
+	err = tx.Model(&model.NodeLicenseBinding{}).
+		Where("license_id = ? AND status = ? AND seat_until_ns > ?", licenseID, entity.BindingStatusBound, now.UnixNano()).
+		Order("seat_started_ns, node_id").Offset(limit).Pluck("id", &excess).Error
+	if err != nil {
+		return WrapInternal("get excess seats failed", err)
+	}
+	for ids := range slices.Chunk(excess, 400) {
+		// Fence in-flight refreshes but leave the bindings and credentials
+		// usable for a fresh heartbeat once there is room.
+		err := tx.Model(&model.NodeLicenseBinding{}).Where("id IN ?", ids).
+			UpdateColumns(map[string]any{"seat_until_ns": 0, "seat_epoch": gorm.Expr("seat_epoch + 1")}).Error
+		if err != nil {
+			return WrapInternal("release excess seats failed", err)
+		}
+	}
+	return nil
 }
 
 // Build all counters from one joined snapshot. An expired lease never needs a

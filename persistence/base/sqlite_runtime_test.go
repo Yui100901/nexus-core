@@ -1,6 +1,8 @@
 package base
 
 import (
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -60,5 +62,55 @@ func TestSQLiteInitialDatabaseAndRestart(t *testing.T) {
 				t.Fatal("legacy database modified")
 			}
 		})
+	}
+}
+
+func TestSQLiteSharedWriterReservation(t *testing.T) {
+	t.Setenv("NEXUS_SEAT_MODE", "database")
+	// With an explicit zero timeout, a second writer must fail at BEGIN,
+	// even when the first transaction hasn't executed a statement yet.
+	path := filepath.Join(t.TempDir(), "shared.db") + "?_pragma=busy_timeout%280%29"
+	db, err := InitDatabaseSqlite(global.DBConnectConfig{DBPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	ctx := t.Context()
+	first, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback()
+
+	reader, err := pool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("read-only transaction blocked by reserved writer: %v", err)
+	}
+	defer reader.Rollback()
+	var timeout int
+	if err := reader.QueryRow("PRAGMA busy_timeout").Scan(&timeout); err != nil || timeout != 0 {
+		t.Fatalf("explicit busy_timeout=%d err=%v", timeout, err)
+	}
+	if err := reader.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := pool.BeginTx(ctx, nil)
+	if err == nil {
+		second.Rollback()
+		t.Fatal("two writers began transactions on the same file")
+	}
+	var busy interface{ Code() int }
+	if !errors.As(err, &busy) || busy.Code() != 5 {
+		t.Fatalf("second writer should return SQLITE_BUSY, got %v", err)
+	}
+	if err := first.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(*gorm.DB) error { return nil }); err != nil {
+		t.Fatalf("writer reservation outlived rollback: %v", err)
 	}
 }

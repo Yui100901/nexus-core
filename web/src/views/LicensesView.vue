@@ -30,7 +30,8 @@ const filters = reactive({
 const createForm = reactive({ product_id: 1, validity_hours: 720, max_nodes: 2, max_concurrent: 1, feature_mask: '', remark: '' });
 const batchForm = reactive({ product_id: 1, validity_hours: 720, max_nodes: 2, max_concurrent: 1, count: 10, feature_mask: '', remark: '' });
 const editForm = reactive({ id: 0, max_nodes: 0, max_concurrent: 0, feature_mask: '', remark: '' });
-const renewForm = reactive({ id: 0, extra_hours: 168 });
+const renewForm = reactive({ id: 0, extra_hours: 168 as number | '' });
+const renewing = ref(false);
 const confirmDialog = reactive({
   open: false,
   title: '',
@@ -159,6 +160,26 @@ async function saveLicense() {
   }
   const ok = await run(() => api.updateLicense(original.id, changes), true);
   if (ok) closeLicenseDialog();
+}
+
+function requestRenewal() {
+  const { id, extra_hours: hours } = renewForm;
+  if (renewing.value || confirmDialog.open) return;
+  if (!hours || !Number.isSafeInteger(hours)) {
+    notifyError('请填写非零整数小时数');
+    return;
+  }
+  const submit = async () => {
+    renewing.value = true;
+    try {
+      await api.renewLicense(id, hours);
+      // Require fresh input even if the response arrives between two clicks.
+      if (renewForm.id === id) renewForm.extra_hours = '';
+    } finally {
+      renewing.value = false;
+    }
+  };
+  void run(submit, true);
 }
 
 function confirmRevokeLicense(license: LicenseData) {
@@ -324,15 +345,24 @@ onUnmounted(() => {
           <label>最大节点<input v-model.number="editForm.max_nodes" type="number" min="0" required /></label>
           <label>最大并发<input v-model.number="editForm.max_concurrent" type="number" min="0" required /></label>
         </div>
+        <p
+          v-if="selected && editForm.max_concurrent > 0 && (!selected.max_concurrent || editForm.max_concurrent < selected.max_concurrent)"
+          class="alert" role="status"
+        >
+          保存后若在线设备超出上限，将保留本次最早上线的 {{ editForm.max_concurrent }} 台设备，其余设备释放席位，绑定不变。
+        </p>
         <label>客户端功能掩码<input v-model="editForm.feature_mask" placeholder="不影响远控服务范围" /></label>
         <label>备注<input v-model="editForm.remark" /></label>
 
         <div class="section-divider"></div>
         <h2>续期与清理</h2>
-        <label>续期小时<input v-model.number="renewForm.extra_hours" type="number" required /></label>
+        <label>续期小时
+          <input v-model.number="renewForm.extra_hours" type="number" :disabled="renewing"
+                 @keydown.enter.prevent="!$event.repeat && requestRenewal()" />
+        </label>
         <div class="button-row wrap">
           <button class="primary-button" type="submit"><Save :size="16" /> 保存修改</button>
-          <button class="primary-button" type="button" @click="run(() => api.renewLicense(renewForm.id, renewForm.extra_hours), true)">续期</button>
+          <button class="primary-button" type="button" :disabled="renewing || !renewForm.extra_hours" @click="requestRenewal">续期</button>
           <button class="danger-button" type="button" @click="confirmCleanLicenseBindings(renewForm.id)">清理绑定</button>
         </div>
       </form>
