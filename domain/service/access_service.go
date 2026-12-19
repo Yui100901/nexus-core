@@ -231,6 +231,22 @@ type confirmedHeartbeat struct {
 	license *entity.License
 }
 
+func requireHeartbeatLicense(license *entity.License, now time.Time) error {
+	switch license.CalculateStatus(now) {
+	case entity.StatusActive:
+		return nil
+	case entity.StatusExpired:
+		if !global.DatabaseSeatsEnabled() {
+			monitor.GlobalMonitor.ExpireDue()
+		}
+		return accessDenied(ErrorKindConflict, "license_expired", "license expired")
+	case entity.StatusRevoked:
+		return accessDenied(ErrorKindForbidden, "license_revoked", "invalid license")
+	default:
+		return accessDenied(ErrorKindConflict, "license_inactive", "license not active")
+	}
+}
+
 func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, versionCode, licenseKey, sessionToken string) (*confirmedHeartbeat, error) {
 	seatLifecycle.RLock()
 	defer seatLifecycle.RUnlock()
@@ -266,16 +282,8 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil, err
 	}
 
-	currentStatus := license.CalculateStatus(time.Now())
-	switch currentStatus {
-	case entity.StatusInactive:
-		return nil, accessDenied(ErrorKindConflict, "license_inactive", "license not active")
-	case entity.StatusActive:
-	case entity.StatusExpired:
-		monitor.GlobalMonitor.ExpireDue()
-		return nil, accessDenied(ErrorKindConflict, "license_expired", "license expired")
-	case entity.StatusRevoked:
-		return nil, accessDenied(ErrorKindForbidden, "license_revoked", "invalid license")
+	if err := requireHeartbeatLicense(license, time.Now()); err != nil {
+		return nil, err
 	}
 
 	node, err := GetNodeEntityByCode(ctx, db, deviceCode)
@@ -311,22 +319,24 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	}
 
 	seat := monitor.NewOnlineNodeKey(productID, node.ID, license.ID)
-	monitor.GlobalMonitor.ExpireDue()
-	if !license.ValidateConcurrentLimit(monitor.GlobalStat.CountOtherSeats(seat)) {
-		return nil, accessDenied(ErrorKindConflict, "seat_limit_reached", "maximum concurrent exceeded")
+	shared := global.DatabaseSeatsEnabled()
+	if !shared {
+		monitor.GlobalMonitor.ExpireDue()
+		if !license.ValidateConcurrentLimit(monitor.GlobalStat.CountOtherSeats(seat)) {
+			return nil, accessDenied(ErrorKindConflict, "seat_limit_reached", "maximum concurrent exceeded")
+		}
 	}
 
-	// Publish only after a successful write. No reservation or prior deadline
-	// needs to be rolled back on cancellation or failure.
-	now := time.Now()
+	// In shared mode this callback runs only after the database admission lock.
 	commitHeartbeat := func(tx *gorm.DB) error {
+		now := time.Now()
 		if sessionToken != "" {
 			if err := refreshAccessSession(tx, &binding, sessionToken, now); err != nil {
 				return err
 			}
 		}
 		result := tx.Model(&model.Node{}).
-			Where("id = ? AND status = ?", node.ID, entity.NodeStatusNormal).
+			Where("id = ? AND device_code = ? AND status = ?", node.ID, deviceCode, entity.NodeStatusNormal).
 			Updates(map[string]interface{}{
 				"last_seen_at": now,
 				"online_at":    gorm.Expr("COALESCE(online_at, ?)", now),
@@ -338,7 +348,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 			// MySQL may report zero changes for two writes in one timestamp tick.
 			var matched int64
 			if err := tx.Model(&model.Node{}).
-				Where("id = ? AND status = ? AND last_seen_at >= ?", node.ID, entity.NodeStatusNormal, now.Truncate(time.Second)).
+				Where("id = ? AND device_code = ? AND status = ? AND last_seen_at >= ?", node.ID, deviceCode, entity.NodeStatusNormal, now.Truncate(time.Second)).
 				Count(&matched).Error; err != nil {
 				return WrapInternal("verify node heartbeat failed", err)
 			}
@@ -348,7 +358,9 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		}
 		return nil
 	}
-	if sessionToken != "" {
+	if shared {
+		err = commitSharedHeartbeat(db, license, &binding, commitHeartbeat)
+	} else if sessionToken != "" {
 		err = db.Transaction(commitHeartbeat)
 	} else {
 		err = commitHeartbeat(db)
@@ -356,7 +368,9 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	if err != nil {
 		return nil, err
 	}
-	monitor.GlobalMonitor.HeartBeatUntil(seat.Key(), seatTimeout, license.ExpiredAt)
+	if !shared {
+		monitor.GlobalMonitor.HeartBeatUntil(seat.Key(), seatTimeout, license.ExpiredAt)
+	}
 	return &confirmedHeartbeat{NodeLicenseBinding: &binding, license: license}, nil
 }
 

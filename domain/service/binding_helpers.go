@@ -78,6 +78,8 @@ func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *e
 				"is_bound":           true,
 				"bound_at":           &now,
 				"unbound_at":         nil,
+				"seat_until_ns":      0,
+				"seat_epoch":         gorm.Expr("seat_epoch + 1"),
 				"control_token_hash": "",
 				"session_token_hash": "",
 				"session_expires_ns": 0,

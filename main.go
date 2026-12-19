@@ -50,6 +50,9 @@ func execCommand(name string, arg ...string) error {
 // main 应用程序入口点
 // 初始化配置、注册路由、启动服务器
 func main() {
+	if err := global.ValidateSeatMode(); err != nil {
+		panic(err)
+	}
 	cfg := global.LoadConfig()
 	fmt.Println("Nexus Core starting...")
 	base.MainDBManager = base.InitDBManager(cfg.DBConfig)
@@ -61,7 +64,10 @@ func main() {
 	api.RegisterDefaultRoutes()
 
 	// start monitor (after DB ready)
-	monitor.GlobalMonitor.Start()
+	if !global.DatabaseSeatsEnabled() {
+		monitor.GlobalMonitor.Start()
+		defer monitor.GlobalMonitor.Stop()
+	}
 	appCtx, appCancel := context.WithCancel(context.Background())
 	defer appCancel()
 	service.NewProductService().StartScheduledReleaseWorker(appCtx, time.Minute)
@@ -129,9 +135,6 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		fmt.Printf("Server forced to shutdown: %v\n", err)
 	}
-
-	// stop monitor
-	monitor.GlobalMonitor.Stop()
 
 	fmt.Println("Server exiting")
 }

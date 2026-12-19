@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nexus-core/domain/entity"
+	"nexus-core/global"
 	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 
@@ -122,12 +123,19 @@ func refreshAccessSession(tx *gorm.DB, binding *model.NodeLicenseBinding, token 
 	return nil
 }
 
-// Run in the transaction changing the node, license or product so a rollback
-// keeps working sessions. Never store the plaintext credential in an audit.
-func clearAccessSessions(query *gorm.DB) error {
-	if err := query.Model(&model.NodeLicenseBinding{}).Where("session_expires_ns > 0").
-		UpdateColumns(map[string]any{"session_token_hash": "", "session_expires_ns": 0}).Error; err != nil {
-		return WrapInternal("revoke access sessions failed", err)
+// Invalidate in the management transaction. In shared mode even a legacy
+// key-only binding with no session or previous beat may have a pending write.
+func invalidateBindingAccess(query *gorm.DB) error {
+	fields := map[string]any{"session_token_hash": "", "session_expires_ns": 0}
+	if global.DatabaseSeatsEnabled() {
+		query = query.Where("status = ? OR session_expires_ns > 0", entity.BindingStatusBound)
+		fields["seat_until_ns"] = 0
+		fields["seat_epoch"] = gorm.Expr("seat_epoch + 1")
+	} else {
+		query = query.Where("session_expires_ns > 0")
+	}
+	if err := query.Model(&model.NodeLicenseBinding{}).UpdateColumns(fields).Error; err != nil {
+		return WrapInternal("invalidate binding access failed", err)
 	}
 	return nil
 }
@@ -150,7 +158,7 @@ func (s *AccessService) RevokeSession(ctx context.Context, nodeID, licenseID uin
 		if binding.SessionExpiresNS == 0 {
 			return nil
 		}
-		if err := clearAccessSessions(tx.Where("id = ?", binding.ID)); err != nil {
+		if err := invalidateBindingAccess(tx.Where("id = ?", binding.ID)); err != nil {
 			return err
 		}
 		revoked = true
