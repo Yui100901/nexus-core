@@ -294,6 +294,7 @@ type CreateControlCommand struct {
 }
 
 type ControlCommandData struct {
+	ReceiptPending    bool            `json:"receipt_pending,omitempty"`
 	ID                uint            `json:"id"`
 	NodeID            uint            `json:"node_id"`
 	ServiceIdentifier string          `json:"service_identifier"`

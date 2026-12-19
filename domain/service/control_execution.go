@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	"nexus-core/global"
 	"nexus-core/persistence/model"
 
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -56,52 +56,52 @@ func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNod
 		Status:            NodeCapabilityStatusEnabled,
 	}
 
-	var existing model.NodeServiceCapability
-	err = global.DB.WithContext(ctx).
-		Where("node_id = ? AND service_identifier = ?", cmd.NodeID, capability.ServiceIdentifier).
-		First(&existing).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, WrapInternal("get node capability failed", err)
-	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		if err := global.DB.WithContext(ctx).Create(&capability).Error; err != nil {
-			return nil, WrapInternal("create node capability failed", err)
+	err = global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing model.NodeServiceCapability
+		err := tx.Where("node_id = ? AND service_identifier = ?", cmd.NodeID, capability.ServiceIdentifier).First(&existing).Error
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			if err := tx.Create(&capability).Error; err != nil {
+				return WrapInternal("create node capability failed", err)
+			}
+		case err != nil:
+			return WrapInternal("get node capability failed", err)
+		default:
+			capability.ID = existing.ID
+			// Only an unbound or legacy capability can be claimed by a different binding.
+			if existing.BindingID != 0 && existing.BindingID != id.bindingID {
+				var count int64
+				if err := tx.Model(&model.NodeLicenseBinding{}).
+					Where("id = ? AND status = ?", existing.BindingID, entity.BindingStatusBound).Count(&count).Error; err != nil {
+					return WrapInternal("get capability owner failed", err)
+				}
+				if count != 0 {
+					return ErrForbidden("capability belongs to another binding")
+				}
+			}
+			update := tx.Model(&existing).Where("binding_id = ?", existing.BindingID).Updates(map[string]interface{}{
+				"binding_id": id.bindingID,
+				"schema":     capability.Schema,
+				"protocol":   capability.Protocol,
+				"endpoint":   capability.Endpoint,
+				"status":     NodeCapabilityStatusEnabled,
+				"updated_at": time.Now(),
+			})
+			if update.Error != nil {
+				return WrapInternal("update node capability failed", update.Error)
+			}
+			if update.RowsAffected == 0 {
+				return ErrConflict("capability binding changed")
+			}
 		}
-		recordAuditLog(ctx, nil, "node_capability", capability.ID, "report", map[string]interface{}{"node_id": cmd.NodeID, "service": capability.ServiceIdentifier})
-		return toNodeCapabilityData(&capability), nil
-	}
-
-	// Only an unbound or legacy capability can be claimed by a different binding.
-	if existing.BindingID != 0 && existing.BindingID != id.bindingID {
-		var count int64
-		if err := global.DB.WithContext(ctx).Model(&model.NodeLicenseBinding{}).
-			Where("id = ? AND status = ?", existing.BindingID, entity.BindingStatusBound).Count(&count).Error; err != nil {
-			return nil, WrapInternal("get capability owner failed", err)
-		}
-		if count != 0 {
-			return nil, ErrForbidden("capability belongs to another binding")
-		}
-	}
-	update := global.DB.WithContext(ctx).Model(&existing).Where("binding_id = ?", existing.BindingID).Updates(map[string]interface{}{
-		"binding_id": id.bindingID,
-		"schema":     capability.Schema,
-		"protocol":   capability.Protocol,
-		"endpoint":   capability.Endpoint,
-		"status":     NodeCapabilityStatusEnabled,
-		"updated_at": time.Now(),
+		return recordAuditLog(ctx, tx, "node_capability", capability.ID, "report", map[string]any{
+			"node_id": cmd.NodeID, "service": capability.ServiceIdentifier, "status": capability.Status,
+		})
 	})
-	if update.Error != nil {
-		return nil, WrapInternal("update node capability failed", update.Error)
+	if err != nil {
+		return nil, err
 	}
-	if update.RowsAffected == 0 {
-		return nil, ErrConflict("capability binding changed")
-	}
-	recordAuditLog(ctx, nil, "node_capability", existing.ID, "report", map[string]interface{}{"node_id": cmd.NodeID, "service": capability.ServiceIdentifier})
-	existing.Schema = capability.Schema
-	existing.Protocol = capability.Protocol
-	existing.Endpoint = capability.Endpoint
-	existing.Status = NodeCapabilityStatusEnabled
-	return toNodeCapabilityData(&existing), nil
+	return toNodeCapabilityData(&capability), nil
 }
 
 func (s *ControlService) ListNodeCapabilities(ctx context.Context, nodeID uint) ([]NodeCapabilityData, error) {
@@ -173,35 +173,22 @@ func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateCon
 		ConvertedPayload:  normalizeJSON(convertedPayload),
 		Status:            ControlCommandStatusPending,
 	}
-	if err := global.DB.WithContext(ctx).Create(command).Error; err != nil {
-		return nil, WrapInternal("create control command failed", err)
-	}
-	recordAuditLog(ctx, nil, "control_command", command.ID, "create", map[string]interface{}{"node_id": command.NodeID, "service": command.ServiceIdentifier})
-	_ = createControlCommandLog(ctx, command.ID, command.NodeID, "created", command.Status, nil, nil)
-
 	if err := s.dispatchControlCommand(ctx, command, capability); err != nil {
+		if pendingReceipt(err) {
+			// Return the durable command ID even if the receipt store is unavailable.
+			data := toControlCommandData(command)
+			data.ReceiptPending = true
+			return data, nil
+		}
+		if command.Status == ControlCommandStatusPending {
+			return nil, err
+		}
 		message := err.Error()
 		now := time.Now()
-		update := global.DB.WithContext(ctx).Model(command).
-			Where("binding_id = ? AND status IN ?", command.BindingID, []int{ControlCommandStatusPending, ControlCommandStatusSent}).
-			Updates(map[string]interface{}{
-				"status":        ControlCommandStatusFailed,
-				"error_message": &message,
-				"completed_at":  &now,
-			})
-		if update.Error != nil {
-			return nil, WrapInternal("update dispatch failure failed", update.Error)
+		if err := saveControlResult(ctx, command, "dispatch_failed", "failed", ControlCommandStatusFailed, &message, []byte("{}"), &now); err != nil {
+			return nil, err
 		}
-		if update.RowsAffected == 0 {
-			return s.GetControlCommandByID(ctx, command.ID)
-		}
-		command.Status = ControlCommandStatusFailed
-		command.ErrorMessage = &message
-		command.CompletedAt = &now
-		_ = createControlCommandLog(ctx, command.ID, command.NodeID, "failed", command.Status, &message, nil)
-		return toControlCommandData(command), nil
 	}
-
 	return toControlCommandData(command), nil
 }
 
@@ -398,10 +385,8 @@ func (s *ControlService) dispatchControlCommand(ctx context.Context, command *mo
 		if err := validateControlBinding(ctx, command.NodeID, command.BindingID, "", serviceDef); err != nil {
 			return err
 		}
-		if i > 0 {
-			_ = createControlCommandLog(ctx, command.ID, command.NodeID, "retry", command.Status, nil, mustMarshalJSON(map[string]interface{}{
-				"attempt": i + 1,
-			}))
+		if err := beginControlDispatch(ctx, command, i > 0); err != nil {
+			return err
 		}
 		switch capability.Protocol {
 		case "http":
@@ -413,7 +398,7 @@ func (s *ControlService) dispatchControlCommand(ctx context.Context, command *mo
 		default:
 			return ErrBadRequest("invalid protocol")
 		}
-		if lastErr == nil || ErrorKindOf(lastErr) == ErrorKindConflict || ErrorKindOf(lastErr) == ErrorKindForbidden {
+		if lastErr == nil || pendingReceipt(lastErr) || ErrorKindOf(lastErr) == ErrorKindConflict || ErrorKindOf(lastErr) == ErrorKindForbidden {
 			return lastErr
 		}
 	}
@@ -425,15 +410,12 @@ func dispatchHTTPControlCommand(ctx context.Context, command *model.ControlComma
 		return ErrBadRequest("endpoint is required for http protocol")
 	}
 
-	if err := markControlCommandSent(ctx, command); err != nil {
-		return err
-	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, *capability.Endpoint, bytes.NewReader(command.ConvertedPayload))
 	if err != nil {
 		return WrapInternal("create control request failed", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Nexus-Command-ID", strconv.FormatUint(uint64(command.ID), 10))
 
 	client := &http.Client{Timeout: controlDispatchTimeout()}
 	resp, err := client.Do(req)
@@ -444,7 +426,7 @@ func dispatchHTTPControlCommand(ctx context.Context, command *model.ControlComma
 
 	result, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return WrapInternal("read control response failed", err)
+		return afterDispatch(WrapInternal("read control response failed", err))
 	}
 	if len(result) == 0 {
 		result = []byte("{}")
@@ -468,7 +450,7 @@ func dispatchHTTPControlCommand(ctx context.Context, command *model.ControlComma
 	if status == ControlCommandStatusFailed {
 		event = "failed"
 	}
-	return completeControlCommand(ctx, command, status, event, errorMessage, result, &completedAt)
+	return afterDispatch(completeControlCommand(WithAuditOperator(ctx, "node-http:"+strconv.FormatUint(uint64(command.NodeID), 10)), command, status, event, errorMessage, result, &completedAt))
 }
 
 func controlDispatchTimeout() time.Duration {
@@ -477,38 +459,6 @@ func controlDispatchTimeout() time.Duration {
 		return 5 * time.Second
 	}
 	return timeout
-}
-
-func createControlCommandLog(ctx context.Context, commandID uint, nodeID uint, event string, status int, message *string, data []byte) error {
-	log := model.ControlCommandLog{
-		CommandID: commandID,
-		NodeID:    nodeID,
-		Event:     event,
-		Status:    status,
-		Message:   message,
-		Data:      normalizeJSON(data),
-	}
-	return global.DB.WithContext(ctx).Create(&log).Error
-}
-
-func markControlCommandSent(ctx context.Context, command *model.ControlCommand) error {
-	now := time.Now()
-	update := global.DB.WithContext(ctx).Model(command).
-		Where("binding_id = ? AND status IN ?", command.BindingID, []int{ControlCommandStatusPending, ControlCommandStatusSent}).
-		Updates(map[string]interface{}{
-			"status":  ControlCommandStatusSent,
-			"sent_at": &now,
-		})
-	if update.Error != nil {
-		return WrapInternal("mark command sent failed", update.Error)
-	}
-	if update.RowsAffected == 0 {
-		return ErrConflict("control command is no longer pending")
-	}
-	command.Status = ControlCommandStatusSent
-	command.SentAt = &now
-	_ = createControlCommandLog(ctx, command.ID, command.NodeID, "sent", command.Status, nil, nil)
-	return nil
 }
 
 func completeControlCommand(ctx context.Context, command *model.ControlCommand, status int, event string, message *string, data []byte, completedAt *time.Time) error {
@@ -526,6 +476,9 @@ func completeControlCommand(ctx context.Context, command *model.ControlCommand, 
 	}
 	converted, err := convertControlCommandResult(ctx, command.ServiceIdentifier, data)
 	if err != nil {
+		if ErrorKindOf(err) == ErrorKindInternal {
+			return err
+		}
 		status = ControlCommandStatusFailed
 		event = "failed"
 		errMessage := err.Error()
@@ -534,27 +487,10 @@ func completeControlCommand(ctx context.Context, command *model.ControlCommand, 
 		data = converted
 	}
 
-	update := global.DB.WithContext(ctx).Model(command).
-		Where("binding_id = ? AND status IN ?", command.BindingID, []int{ControlCommandStatusSent, ControlCommandStatusRunning}).
-		Updates(map[string]interface{}{
-			"status":        status,
-			"result":        datatypes.JSON(data),
-			"error_message": message,
-			"completed_at":  completedAt,
-		})
-	if update.Error != nil {
-		return WrapInternal("update control command result failed", update.Error)
+	if status == ControlCommandStatusRunning {
+		completedAt = nil
 	}
-	if update.RowsAffected == 0 {
-		return ErrConflict("control command no longer accepts receipts")
-	}
-
-	command.Status = status
-	command.Result = datatypes.JSON(data)
-	command.ErrorMessage = message
-	command.CompletedAt = completedAt
-	_ = createControlCommandLog(ctx, command.ID, command.NodeID, event, status, message, data)
-	return nil
+	return saveControlResult(ctx, command, "receipt", event, status, message, data, completedAt)
 }
 
 func convertControlCommandResult(ctx context.Context, serviceIdentifier string, data []byte) ([]byte, error) {
