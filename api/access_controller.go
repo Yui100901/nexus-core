@@ -42,6 +42,7 @@ func (c *AccessController) RegisterRoutes(r *gin.Engine) {
 // Register 自动注册
 // 客户端启动时，会自动注册，进行绑定
 // @Summary Client auto bind
+// @Description 注册成功后返回 feature_mask、entitlement_version 和 expired_at。
 // @Tags access
 // @Accept json
 // @Produce json
@@ -76,6 +77,7 @@ func (c *AccessController) Register(ctx *gin.Context) {
 // 客户端定期发送心跳以验证许可证有效性并更新节点状态
 // 若期间在线的节点解绑，或过期等操作会导致强制下线
 // @Summary Client heartbeat
+// @Description 成功心跳返回同一授权的 feature_mask、entitlement_version 和 expired_at。空字符串清空权益，同一绑定只应用较新版本。
 // @Tags access
 // @Accept json
 // @Produce json

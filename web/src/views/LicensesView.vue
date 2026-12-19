@@ -14,7 +14,7 @@ const licenses = ref<LicenseData[]>([]);
 const selected = ref<LicenseData | null>(null);
 const showCreate = ref(false);
 const issuing = ref(false);
-const issued = ref<Array<Pick<IssuedLicenseData, 'id' | 'license_key'>>>([]);
+const issued = ref<Array<Pick<IssuedLicenseData, 'id' | 'license_key' | 'feature_mask'>>>([]);
 const licenseDialogOpen = ref(false);
 
 const filters = reactive({
@@ -24,8 +24,8 @@ const filters = reactive({
   page: 1,
   page_size: 20,
 });
-const createForm = reactive({ product_id: 1, validity_hours: 720, max_nodes: 2, max_concurrent: 1, remark: '' });
-const batchForm = reactive({ product_id: 1, validity_hours: 720, max_nodes: 2, max_concurrent: 1, count: 10, remark: '' });
+const createForm = reactive({ product_id: 1, validity_hours: 720, max_nodes: 2, max_concurrent: 1, feature_mask: '', remark: '' });
+const batchForm = reactive({ product_id: 1, validity_hours: 720, max_nodes: 2, max_concurrent: 1, count: 10, feature_mask: '', remark: '' });
 const editForm = reactive({ id: 0, max_nodes: 0, max_concurrent: 0, feature_mask: '', remark: '' });
 const renewForm = reactive({ id: 0, extra_hours: 168 });
 const confirmDialog = reactive({
@@ -112,14 +112,24 @@ function clearIssued() {
   issued.value = [];
 }
 
+function validFeatures(mask: string) {
+  if ([...mask].length > 255 || mask.trim() !== mask || /[\p{Cc}\uFFFD]/u.test(mask)) {
+    notifyError('功能掩码最多 255 个字符，不能包含首尾空白、控制字符或替换字符');
+    return false;
+  }
+  return true;
+}
+
 async function createLicense(batch = false) {
-  if (issuing.value || issued.value.length) return;
+  const form = batch ? batchForm : createForm;
+  if (issuing.value || issued.value.length || !validFeatures(form.feature_mask)) return;
   issuing.value = true;
   try {
     const results = batch
       ? await api.batchCreateLicenses({ ...batchForm, remark: batchForm.remark || null })
       : [await api.createLicense({ ...createForm, remark: createForm.remark || null })];
-    issued.value = results.map(({ id, license_key }) => ({ id, license_key }));
+    issued.value = results.map(({ id, license_key, feature_mask }) => ({ id, license_key, feature_mask }));
+    form.feature_mask = '';
     showCreate.value = false;
     await loadLicenses();
   } catch (err) {
@@ -135,7 +145,10 @@ async function saveLicense() {
   const changes: LicensePatch = {};
   if (editForm.max_nodes !== original.max_nodes) changes.max_nodes = editForm.max_nodes;
   if (editForm.max_concurrent !== original.max_concurrent) changes.max_concurrent = editForm.max_concurrent;
-  if (editForm.feature_mask !== (original.feature_mask ?? '')) changes.feature_mask = editForm.feature_mask;
+  if (editForm.feature_mask !== (original.feature_mask ?? '')) {
+    if (!validFeatures(editForm.feature_mask)) return;
+    changes.feature_mask = editForm.feature_mask;
+  }
   if (editForm.remark !== (original.remark ?? '')) changes.remark = editForm.remark || null;
   if (!Object.keys(changes).length) {
     closeLicenseDialog();
@@ -195,6 +208,7 @@ onUnmounted(() => {
           <label>最大节点<input v-model.number="createForm.max_nodes" type="number" min="0" /></label>
           <label>最大并发<input v-model.number="createForm.max_concurrent" type="number" min="0" /></label>
         </div>
+        <label>功能掩码<input v-model="createForm.feature_mask" placeholder="例如 tier.pro，留空表示无附加功能" /></label>
         <label>备注<input v-model="createForm.remark" /></label>
         <button class="primary-button" type="submit" :disabled="issuing"><KeyRound :size="16" /> 创建</button>
       </form>
@@ -208,6 +222,7 @@ onUnmounted(() => {
           <label>最大节点<input v-model.number="batchForm.max_nodes" type="number" min="0" /></label>
           <label>最大并发<input v-model.number="batchForm.max_concurrent" type="number" min="0" /></label>
         </div>
+        <label>功能掩码<input v-model="batchForm.feature_mask" placeholder="例如 tier.pro，留空表示无附加功能" /></label>
         <label>备注<input v-model="batchForm.remark" /></label>
         <button class="primary-button" type="submit" :disabled="issuing">批量创建</button>
       </form>
@@ -243,6 +258,7 @@ onUnmounted(() => {
             <th>状态</th>
             <th>绑定 / 上限</th>
             <th>并发</th>
+            <th>功能掩码</th>
             <th>有效小时</th>
             <th>激活时间</th>
             <th>到期时间</th>
@@ -257,6 +273,7 @@ onUnmounted(() => {
             <td><StatusBadge :label="licenseStatusLabel(license.status)" :tone="statusTone(license.status, 'license')" /></td>
             <td>{{ license.current_node_count ?? '-' }} / {{ license.max_nodes === 0 ? '不限' : license.max_nodes }}</td>
             <td>{{ license.max_concurrent === 0 ? '不限' : license.max_concurrent }}</td>
+            <td class="feature-mask">{{ license.feature_mask || '无' }}</td>
             <td>{{ license.validity_hours }}</td>
             <td>{{ formatDate(license.activated_at) }}</td>
             <td>{{ formatDate(license.expired_at) }}</td>
@@ -270,7 +287,7 @@ onUnmounted(() => {
             </td>
           </tr>
           <tr v-if="!licenses.length">
-            <td colspan="10" class="empty-cell">{{ loading ? '加载中' : '暂无 License' }}</td>
+            <td colspan="11" class="empty-cell">{{ loading ? '加载中' : '暂无 License' }}</td>
           </tr>
         </tbody>
       </table>
@@ -285,6 +302,7 @@ onUnmounted(() => {
         </button>
         <div v-for="license in issued" :key="license.id" class="button-row wrap">
           <strong>#{{ license.id }}</strong>
+          <span class="feature-mask">功能掩码 {{ license.feature_mask || '无' }}</span>
           <code>{{ license.license_key }}</code>
           <button class="secondary-button" type="button" @click="copyKey(license.license_key)">
             <Copy :size="14" /> 复制
@@ -333,6 +351,11 @@ onUnmounted(() => {
 <style scoped>
 .license-list {
   overflow-x: auto;
+}
+
+.feature-mask {
+  max-width: 18rem;
+  overflow-wrap: anywhere;
 }
 
 .license-list th {

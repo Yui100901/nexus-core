@@ -7,6 +7,7 @@ import type {
   HeartbeatResult,
   IssuedLicenseData,
   LicenseData,
+  LicenseIssue,
   LicensePatch,
   NodeCapabilityData,
   NodeData,
@@ -190,9 +191,9 @@ export const api = {
   setMinVersion: (data: { product_id: number; version_id: number }) =>
     request<void>('/products/min-supported-version', { method: 'POST', ...jsonBody(data) }),
 
-  createLicense: (data: { product_id: number; validity_hours: number; max_nodes: number; max_concurrent: number; remark?: string | null }) =>
+  createLicense: (data: LicenseIssue) =>
     request<IssuedLicenseData>('/licenses', { method: 'POST', ...jsonBody(data) }),
-  batchCreateLicenses: (data: { product_id: number; validity_hours: number; max_nodes: number; max_concurrent: number; count: number; remark?: string | null }) =>
+  batchCreateLicenses: (data: LicenseIssue & { count: number }) =>
     request<IssuedLicenseData[]>('/licenses/batch', { method: 'POST', ...jsonBody(data) }),
   listLicenses: async ({ product_id, status, license_key_suffix, page, page_size }: {
     product_id?: number; status?: number; license_key_suffix?: string; page?: number; page_size?: number;

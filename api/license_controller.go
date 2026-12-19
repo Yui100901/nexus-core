@@ -108,7 +108,7 @@ func (c *LicenseController) ListLicenses(ctx *gin.Context) {
 
 // CreateLicense 创建 License
 // @Summary Create a license
-// @Description Create a new license with scopes
+// @Description Issue a license with optional client features
 // @Tags licenses
 // @Accept json
 // @Produce json
@@ -129,6 +129,7 @@ func (c *LicenseController) CreateLicense(ctx *gin.Context) {
 		ValidityHours: cmd.ValidityHours,
 		MaxNodes:      cmd.MaxNodes,
 		MaxConcurrent: cmd.MaxConcurrent,
+		FeatureMask:   string(cmd.FeatureMask),
 		Remark:        cmd.Remark,
 	})
 	if err != nil {
@@ -402,6 +403,7 @@ func (c *LicenseController) BatchCreateLicenses(ctx *gin.Context) {
 		ValidityHours: cmd.ValidityHours,
 		MaxNodes:      cmd.MaxNodes,
 		MaxConcurrent: cmd.MaxConcurrent,
+		FeatureMask:   string(cmd.FeatureMask),
 		Remark:        cmd.Remark,
 		Count:         cmd.Count,
 	})

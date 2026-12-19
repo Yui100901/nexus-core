@@ -20,7 +20,7 @@ func TestIssuanceAuditAtomicityAPI(t *testing.T) {
 	// Abort the second batch audit even though the first insert succeeded.
 	for _, batch := range []bool{false, true} {
 		condition, path := "", "/licenses"
-		input := gin.H{"product_id": s.productID, "validity_hours": 24, "remark": "sensitive-note"}
+		input := gin.H{"product_id": s.productID, "validity_hours": 24, "feature_mask": "pro", "remark": "sensitive-note"}
 		if batch {
 			condition = " AND (SELECT count(*) FROM audit_log WHERE resource_type='license' AND action='create') = 2"
 			path = "/licenses/batch"
