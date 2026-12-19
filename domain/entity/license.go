@@ -23,6 +23,7 @@ const (
 // 包含许可证的基本信息、激活状态、有效期和授权范围
 type License struct {
 	ID               uint
+	LifecycleVersion uint64        // 从数据库读取的授权版本
 	ProductID        uint          // 产品id
 	LicenseKey       string        // 许可证密钥，用于客户端验证
 	ValidityHours    int           // 有效时长（小时），从激活时刻开始计算

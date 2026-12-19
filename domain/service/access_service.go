@@ -120,13 +120,19 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 		}
 
 		if toActivate {
-			if err := tx.Model(&model.License{}).Where("id = ?", license.ID).
+			result := tx.Model(&model.License{}).
+				Where("id = ? AND lifecycle_version = ? AND status = ?", license.ID, license.LifecycleVersion, entity.StatusInactive).
 				Updates(map[string]interface{}{
-					"activated_at": license.ActivatedAt,
-					"expired_at":   license.ExpiredAt,
-					"status":       int(license.Status),
-				}).Error; err != nil {
-				return WrapInternal("update license activation failed", err)
+					"activated_at":      license.ActivatedAt,
+					"expired_at":        license.ExpiredAt,
+					"status":            int(license.Status),
+					"lifecycle_version": gorm.Expr("lifecycle_version + 1"),
+				})
+			if result.Error != nil {
+				return WrapInternal("update license activation failed", result.Error)
+			}
+			if result.RowsAffected != 1 {
+				return ErrConflict("license changed during activation, retry registration")
 			}
 		}
 

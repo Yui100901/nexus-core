@@ -105,18 +105,30 @@ func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreat
 	return data, nil
 }
 
-// RevokeLicense 吊销许可证
-// todo 后续可能需要强制下线？
+// RevokeLicense 吊销与审计同事务提交，保留任何已经提交的时长变更。
 func (s *LicenseService) RevokeLicense(ctx context.Context, licenseID uint) error {
-	result := global.DB.WithContext(ctx).Model(&model.License{}).Where("id = ?", licenseID).Update("status", entity.StatusRevoked)
-	if result.Error != nil {
-		return WrapInternal("revoke license failed", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return ErrNotFound("license not found")
-	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "license", licenseID, "revoke", nil)
-	return nil
+	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.License{}).Where("id = ? AND status <> ?", licenseID, entity.StatusRevoked).
+			Updates(map[string]any{
+				"status":            entity.StatusRevoked,
+				"lifecycle_version": gorm.Expr("lifecycle_version + 1"),
+			})
+		if result.Error != nil {
+			return WrapInternal("revoke license failed", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			var existing model.License
+			err := tx.Select("id").First(&existing, licenseID).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound("license not found")
+			}
+			if err != nil {
+				return WrapInternal("get license failed", err)
+			}
+			return nil
+		}
+		return recordAuditLog(ctx, tx, "license", licenseID, "revoke", nil)
+	})
 }
 
 func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseCommand) (*LicenseData, error) {
@@ -124,8 +136,9 @@ func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseC
 		return nil, ErrBadRequest("id is required")
 	}
 
+	db := global.DB.WithContext(ctx)
 	var license model.License
-	err := global.DB.WithContext(ctx).Where("id = ?", cmd.ID).First(&license).Error
+	err := db.Where("id = ?", cmd.ID).First(&license).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNotFound("license not found")
 	}
@@ -133,24 +146,37 @@ func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseC
 		return nil, WrapInternal("get license failed", err)
 	}
 	if license.Status != int(entity.StatusRevoked) {
+		license.Status = int(ToEntityLicense(&license).CalculateStatus(time.Now()))
 		return toLicenseData(&license), nil
 	}
 
-	status := int(entity.StatusInactive)
+	status := entity.StatusInactive
 	if license.ActivatedAt != nil {
-		status = int(entity.StatusActive)
+		status = entity.StatusActive
 		if license.ExpiredAt != nil && time.Now().After(*license.ExpiredAt) {
-			status = int(entity.StatusExpired)
+			status = entity.StatusExpired
 		}
 	}
 
-	if err := global.DB.WithContext(ctx).Model(&license).Update("status", status).Error; err != nil {
-		return nil, WrapInternal("restore license failed", err)
-	}
-	license.Status = status
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "license", license.ID, "restore", map[string]interface{}{
-		"status": status,
+	err = db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.License{}).
+			Where("id = ? AND lifecycle_version = ? AND status = ?", license.ID, license.LifecycleVersion, entity.StatusRevoked).
+			Updates(map[string]any{
+				"status":            status,
+				"lifecycle_version": gorm.Expr("lifecycle_version + 1"),
+			})
+		if result.Error != nil {
+			return WrapInternal("restore license failed", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return ErrConflict("license changed during restore")
+		}
+		return recordAuditLog(ctx, tx, "license", license.ID, "restore", map[string]any{"status": status})
 	})
+	if err != nil {
+		return nil, err
+	}
+	license.Status = int(status)
 	return toLicenseData(&license), nil
 }
 
@@ -183,41 +209,6 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 		"max_nodes":      cmd.MaxNodes,
 		"max_concurrent": cmd.MaxConcurrent,
 		"feature_mask":   cmd.FeatureMask,
-	})
-	return nil
-}
-
-// RenewLicense 增加或减少许可证时间
-func (s *LicenseService) RenewLicense(ctx context.Context, cmd RenewLicenseCommand) error {
-	licenseID, extraHours := cmd.ID, cmd.ExtraHours
-	if licenseID == 0 {
-		return ErrBadRequest("id is required")
-	}
-	if extraHours == 0 {
-		return ErrBadRequest("extra_hours must not be 0")
-	}
-	license, err := GetLicenseEntityByID(ctx, global.DB.WithContext(ctx), licenseID)
-	if err != nil {
-		return err
-	}
-	if license == nil {
-		return ErrNotFound("license not found")
-	}
-	if license.Status == entity.StatusRevoked {
-		return ErrForbidden("revoked license must be restored before renew")
-	}
-	license.Renew(time.Now(), extraHours)
-	if err := global.DB.WithContext(ctx).Model(&model.License{}).Where("id = ?", licenseID).
-		Updates(map[string]interface{}{
-			"validity_hours": license.ValidityHours,
-			"expired_at":     license.ExpiredAt,
-			"status":         int(license.Status),
-		}).Error; err != nil {
-		return WrapInternal("renew license failed", err)
-	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "license", licenseID, "renew", map[string]interface{}{
-		"extra_hours":    extraHours,
-		"validity_hours": license.ValidityHours,
 	})
 	return nil
 }

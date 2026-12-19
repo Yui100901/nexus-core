@@ -31,7 +31,7 @@ func GetLicenseEntityByID(ctx context.Context, db *gorm.DB, id uint) (*entity.Li
 	if pLicense == nil {
 		return nil, nil
 	}
-	return hydrateLicenseEntity(ctx, db, pLicense)
+	return hydrateLicenseEntity(pLicense), nil
 }
 
 // GetLicenseEntityByKey 获取license实体
@@ -43,12 +43,13 @@ func GetLicenseEntityByKey(ctx context.Context, db *gorm.DB, key string) (*entit
 	if pLicense == nil {
 		return nil, nil
 	}
-	return hydrateLicenseEntity(ctx, db, pLicense)
+	return hydrateLicenseEntity(pLicense), nil
 }
 
 func ToEntityLicense(pLicense *model.License) *entity.License {
 	return &entity.License{
 		ID:               pLicense.ID,
+		LifecycleVersion: pLicense.LifecycleVersion,
 		ProductID:        pLicense.ProductID,
 		LicenseKey:       pLicense.LicenseKey,
 		ValidityHours:    pLicense.ValidityHours,
@@ -64,18 +65,11 @@ func ToEntityLicense(pLicense *model.License) *entity.License {
 	}
 }
 
-func hydrateLicenseEntity(ctx context.Context, db *gorm.DB, pLicense *model.License) (*entity.License, error) {
+// 到期状态按读取时刻计算。查询不能将旧快照的状态写回并覆盖并发续期或吊销。
+func hydrateLicenseEntity(pLicense *model.License) *entity.License {
 	license := ToEntityLicense(pLicense)
-	currentStatus := license.CalculateStatus(time.Now())
-	if currentStatus != license.Status {
-		license.Status = currentStatus
-		if err := db.WithContext(ctx).Model(&model.License{}).
-			Where("id = ?", license.ID).
-			Update("status", int(currentStatus)).Error; err != nil {
-			return nil, err
-		}
-	}
-	return license, nil
+	license.Status = license.CalculateStatus(time.Now())
+	return license
 }
 
 // GetNodeEntityByID 获取node实体

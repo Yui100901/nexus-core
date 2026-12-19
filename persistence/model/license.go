@@ -10,6 +10,7 @@ import "time"
 // License 许可
 type License struct {
 	BaseModel
+	LifecycleVersion uint64     `gorm:"not null;default:0"`                     // 激活、续期、吊销和恢复共用的乐观锁版本
 	ProductID        uint       `gorm:"index;not null"`                         // 产品id
 	LicenseKey       string     `gorm:"uniqueIndex;type:varchar(255);not null"` // 注册码
 	ValidityHours    int        `gorm:"type:int;not null"`                      // 有效时长（小时）

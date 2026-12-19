@@ -76,6 +76,7 @@ type UpdateLicenseStatusCommand struct {
 }
 
 type RenewLicenseCommand struct {
-	ID         uint `json:"id"`
-	ExtraHours int  `json:"extra_hours" binding:"required"`
+	OperationID string `json:"operation_id,omitempty"` // 可选，同一授权内的续期幂等标识
+	ID          uint   `json:"id"`
+	ExtraHours  int    `json:"extra_hours" binding:"required"`
 }

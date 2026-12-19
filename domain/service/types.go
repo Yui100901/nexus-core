@@ -68,8 +68,9 @@ type RestoreLicenseCommand struct {
 }
 
 type RenewLicenseCommand struct {
-	ID         uint
-	ExtraHours int
+	OperationID string
+	ID          uint
+	ExtraHours  int
 }
 
 type CreateNodeCommand struct {
