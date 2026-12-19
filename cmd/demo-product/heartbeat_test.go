@@ -95,7 +95,7 @@ func TestHeartbeatPersistentOutageIsBounded(t *testing.T) {
 }
 
 func TestHeartbeatRejectThenExplicitRecovery(t *testing.T) {
-	for _, reason := range []string{"license_expired", "binding_unbound", "license_revoked", "node_banned", "product_disabled", "version_unsupported", "session_invalid", "future_reason"} {
+	for _, reason := range []string{"license_expired", "binding_unbound", "license_revoked", "node_banned", "product_disabled", "version_unsupported", "session_invalid", "license_forced_offline", "future_reason"} {
 		t.Run(reason, func(t *testing.T) {
 			var accepted atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

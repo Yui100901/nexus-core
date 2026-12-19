@@ -126,6 +126,45 @@ func auditIssuance(ctx context.Context, tx *gorm.DB, row *model.License, batch b
 	})
 }
 
+// ForceOfflineLicense blocks each bound device until its next successful
+// registration. This includes key-only clients and sessions with no live seat.
+func (s *LicenseService) ForceOfflineLicense(ctx context.Context, licenseID uint) error {
+	if licenseID == 0 {
+		return ErrBadRequest("id is required")
+	}
+	return releaseAfterCommit(ctx, licenseSeats(licenseID), func(tx *gorm.DB) error {
+		var license model.License
+		err := tx.Select("id").Take(&license, licenseID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound("license not found")
+		}
+		if err != nil {
+			return WrapInternal("get license failed", err)
+		}
+
+		// Fence heartbeats already past preflight in another instance, even
+		// when a registration clears the flag again before they commit.
+		result := tx.Model(&model.NodeLicenseBinding{}).
+			Where("license_id = ? AND status = ? AND license_forced_offline = ?", licenseID, entity.BindingStatusBound, false).
+			UpdateColumns(map[string]any{
+				"license_forced_offline": true,
+				"session_token_hash":     "",
+				"session_expires_ns":     0,
+				"seat_until_ns":          0,
+				"seat_epoch":             gorm.Expr("seat_epoch + 1"),
+			})
+		if result.Error != nil {
+			return WrapInternal("force license offline failed", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return nil
+		}
+		return recordAuditLog(ctx, tx, "license", licenseID, "force_offline", map[string]any{
+			"affected_bindings": result.RowsAffected,
+		})
+	})
+}
+
 // RevokeLicense 吊销与审计同事务提交，保留任何已经提交的时长变更。
 func (s *LicenseService) RevokeLicense(ctx context.Context, licenseID uint) error {
 	return releaseAfterCommit(ctx, licenseSeats(licenseID), func(tx *gorm.DB) error {

@@ -117,6 +117,9 @@ func validateControlBindingIn(ctx context.Context, db *gorm.DB, nodeID, bindingI
 		}
 		return WrapInternal("get control binding failed", err)
 	}
+	if binding.LicenseForcedOffline {
+		return ErrForbidden("license binding requires registration")
+	}
 	node, err := GetNodeEntityByID(ctx, db, nodeID)
 	if err != nil {
 		return WrapInternal("get node failed", err)

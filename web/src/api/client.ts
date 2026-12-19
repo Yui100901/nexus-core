@@ -232,6 +232,7 @@ export const api = {
     if (sessionStorage.getItem(key) === operation_id) sessionStorage.removeItem(key);
     return result;
   },
+  forceOfflineLicense: (id: number) => request<void>(`/licenses/${id}/force-offline`, { method: 'POST' }),
   revokeLicense: (id: number) => request<void>(`/licenses/${id}/revoke`, { method: 'POST' }),
   restoreLicense: (id: number) => request<LicenseData>(`/licenses/${id}/restore`, { method: 'POST' }),
   deleteLicense: (id: number) => request<string>(`/licenses/${id}`, { method: 'DELETE' }),

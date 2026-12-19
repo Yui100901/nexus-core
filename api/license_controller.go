@@ -37,6 +37,7 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 		licenses.PUT("/:id/service-scope", c.ReplaceServiceScope)
 		licenses.PATCH("/:id", c.UpdateLicense)
 		licenses.DELETE("/:id", c.DeleteLicense)
+		licenses.POST("/:id/force-offline", c.ForceOfflineLicense)
 		licenses.POST("/:id/revoke", c.RevokeLicense)
 		licenses.POST("/:id/restore", c.RestoreLicense)
 		licenses.POST("/:id/renew", c.RenewLicense)
@@ -197,6 +198,32 @@ func (c *LicenseController) GetByKey(ctx *gin.Context) {
 		return
 	}
 	Success(ctx, license)
+}
+
+// ForceOfflineLicense 使授权下的所有绑定重新注册，保留授权和绑定。
+// @Summary Force all devices on a license offline
+// @Description Requires administrator access. Releases seats and invalidates sessions without revoking the license. Each device must register again.
+// @Tags licenses
+// @Produce json
+// @Param id path uint true "License ID"
+// @Success 200 {object} api.CommonResponse
+// @Failure 400 {object} api.CommonResponse
+// @Failure 401 {object} api.CommonResponse
+// @Failure 403 {object} api.CommonResponse
+// @Failure 404 {object} api.CommonResponse
+// @Failure 500 {object} api.CommonResponse
+// @Router /licenses/{id}/force-offline [post]
+func (c *LicenseController) ForceOfflineLicense(ctx *gin.Context) {
+	id, err := UintParamOrQuery(ctx, "id")
+	if err != nil {
+		BadRequest(ctx, err.Error())
+		return
+	}
+	if err := c.ls.ForceOfflineLicense(ctx.Request.Context(), id); err != nil {
+		HandleError(ctx, err)
+		return
+	}
+	SuccessMsg(ctx, "license devices forced offline")
 }
 
 // RevokeLicense 更新 License 状态（POST Body）

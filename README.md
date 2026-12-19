@@ -120,6 +120,7 @@ License 需要支持：
 - License 修改。
 - License 续期或缩短有效期。
 - License 吊销和恢复。
+- [整张 License 强制下线](docs/license-management.md#强制下线)。保留绑定和到期时间，每台设备需重新注册。
 - License 删除。
 - [预览与归档过期授权、可选纳入吊销授权、查询历史](docs/license-archive.md)。
 - 设置最大绑定节点数。

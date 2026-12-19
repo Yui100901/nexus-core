@@ -128,6 +128,42 @@ async def check_environment(ctx):
     await expect(button(p, '吊销')).to_have_count(0)
 
 
+async def check_license_force_offline(ctx):
+    rows = [{'id': i, 'product_id': 1, 'status': 1, 'current_node_count': 2,
+             'max_nodes': 2, 'max_concurrent': 2, 'validity_hours': 48,
+             'expired_at': '2027-01-30T12:00:00Z'} for i in (11, 22)]
+    writes = []
+    refreshed = asyncio.Event()
+
+    async def handler(req, url):
+        if url.path == '/licenses' and req.method == 'GET':
+            if writes:
+                refreshed.set()
+            return rows
+        if req.method != 'GET':
+            writes.append((req.method, url.path, req.headers.get('authorization')))
+        return {}
+
+    p = await mock_page(ctx, '/licenses', handler, control=False)
+    await login(p)
+    target = p.locator('.license-list tbody tr').nth(1)
+    dialog = p.get_by_role('dialog', name='强制下线此 License')
+    await button(target, '强制下线').click()
+    await expect(dialog).to_contain_text('License #22')
+    await expect(dialog).to_contain_text('重新注册')
+    await expect(dialog).to_contain_text('绑定和到期时间保持不变')
+    await button(dialog, '取消').click()
+    await expect(dialog).to_have_count(0)
+    assert not writes
+    await button(target, '强制下线').click()
+    await button(dialog, '确认下线').click()
+    await asyncio.wait_for(refreshed.wait(), 5)
+    await expect(dialog).to_have_count(0)
+    await expect(target).to_contain_text('已激活')
+    await expect(target).to_contain_text('2 / 2')
+    assert writes == [('POST', '/licenses/22/force-offline', 'Bearer test-admin')]
+
+
 async def check_initial_features(ctx):
     rows = []
     issued = []
@@ -907,7 +943,7 @@ async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium)
         for test in (check_environment, check_initial_features, check_license_patch, check_license_renewal,
-                     check_renewal_drafts, check_license_archive,
+                     check_renewal_drafts, check_license_archive, check_license_force_offline,
                      check_nodes, check_node_status, check_auth, check_device_credentials,
                      check_release_plan, check_product_status, check_service_scope):
             ctx = await browser.new_context(offline=True, service_workers='block', timezone_id='Asia/Shanghai',

@@ -56,7 +56,7 @@ func (f *flowFixture) checkSharedSeat(t *testing.T, code string) {
 }
 
 func TestSharedSeatInvalidation(t *testing.T) {
-	for _, action := range []string{"unbind", "clear", "ban", "force offline", "rename device", "delete node", "revoke", "delete license", "disable product"} {
+	for _, action := range []string{"unbind", "clear", "ban", "force offline", "license force offline", "rename device", "delete node", "revoke", "delete license", "disable product"} {
 		t.Run(action, func(t *testing.T) {
 			f := newSharedFixture(t)
 			requireSeatSuccess(t, f.beat("a"))
@@ -78,6 +78,10 @@ func TestSharedSeatInvalidation(t *testing.T) {
 			case "force offline":
 				requireSeatSuccess(t, f.nodeService.ForceOfflineNode(f.ctx, node))
 				f.register(t, "a")
+			case "license force offline":
+				requireSeatSuccess(t, f.licenseService.ForceOfflineLicense(f.ctx, stale.LicenseID))
+				f.register(t, "a")
+				f.register(t, "b")
 			case "rename device":
 				replacement := "new-code"
 				_, err := f.nodeService.UpdateNode(f.ctx, UpdateNodeCommand{ID: stale.NodeID, DeviceCode: &replacement})

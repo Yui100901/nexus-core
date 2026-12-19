@@ -166,6 +166,13 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			}
 			result.NodeToken = token
 		}
+		// Only a successful access registration clears this binding's gate.
+		// A manual bind or another device's registration cannot restart it.
+		if err := tx.Model(&model.NodeLicenseBinding{}).
+			Where("node_id = ? AND license_id = ? AND status = ? AND license_forced_offline = ?", node.ID, license.ID, entity.BindingStatusBound, true).
+			UpdateColumn("license_forced_offline", false).Error; err != nil {
+			return WrapInternal("resume license binding failed", err)
+		}
 		return recordAuditLog(ctx, tx, "node", node.ID, "register", map[string]interface{}{
 			"session_issued": cmd.RequestSession,
 			"license_id":     license.ID,
@@ -316,6 +323,10 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	}
 	if binding.Status != int(entity.BindingStatusBound) {
 		return nil, accessDenied(ErrorKindConflict, "binding_unbound", "binding not bound")
+	}
+
+	if binding.LicenseForcedOffline {
+		return nil, accessDenied(ErrorKindForbidden, "license_forced_offline", "register this device again for the license")
 	}
 
 	seat := monitor.NewOnlineNodeKey(productID, node.ID, license.ID)
