@@ -1,5 +1,156 @@
 basePath: /
 definitions:
+  service.ServiceScopeSelection:
+    properties:
+      mode:
+        enum:
+        - all
+        - allowlist
+        - none
+        type: string
+      service_identifiers:
+        items:
+          type: string
+        type: array
+    type: object
+  service.ServiceScopeOption:
+    properties:
+      allowed:
+        type: boolean
+      identifier:
+        type: string
+      name:
+        type: string
+      product_id:
+        type: integer
+      status:
+        type: integer
+    type: object
+  service.LicenseServiceScopeData:
+    properties:
+      legacy:
+        type: boolean
+      license_id:
+        type: integer
+      mode:
+        enum:
+        - all
+        - allowlist
+        - none
+        type: string
+      product_id:
+        type: integer
+      service_identifiers:
+        items:
+          type: string
+        type: array
+      services:
+        items:
+          $ref: '#/definitions/service.ServiceScopeOption'
+        type: array
+    type: object
+  service.LicenseCleanupResult:
+    properties:
+      failed:
+        type: integer
+      processed:
+        type: integer
+      skipped:
+        type: integer
+    type: object
+  service.LicenseCleanupPreview:
+    properties:
+      all_products:
+        type: boolean
+      cutoff:
+        type: string
+      deferred:
+        description: Eligible beyond this batch
+        type: integer
+      expired:
+        description: Selected expired licenses
+        type: integer
+      expires_at:
+        type: string
+      include_revoked:
+        type: boolean
+      preview_id:
+        type: string
+      product_id:
+        type: integer
+      revoked:
+        description: Selected revoked licenses
+        type: integer
+    required:
+    - cutoff
+    type: object
+  service.LicenseCleanupOptions:
+    properties:
+      all_products:
+        type: boolean
+      cutoff:
+        type: string
+      include_revoked:
+        type: boolean
+      product_id:
+        type: integer
+    required:
+    - cutoff
+    type: object
+  service.LicenseCleanupCommand:
+    properties:
+      confirm:
+        type: boolean
+      preview_id:
+        type: string
+    required:
+    - confirm
+    - preview_id
+    type: object
+  service.ArchivedLicenseRenewal:
+    properties:
+      created_at:
+        type: string
+      extra_hours:
+        type: integer
+      operation_id:
+        type: string
+    type: object
+  service.ArchivedLicense:
+    properties:
+      archived_at:
+        type: string
+      id:
+        type: integer
+      license_key_hint:
+        type: string
+      product_id:
+        type: integer
+      status:
+        $ref: '#/definitions/entity.LicenseStatus'
+    type: object
+  entity.LicenseStatus:
+    enum:
+    - 0
+    - 1
+    - 2
+    - 3
+    type: integer
+    x-enum-comments:
+      StatusActive: 1 已激活
+      StatusExpired: 2 已过期
+      StatusInactive: 0 未激活
+      StatusRevoked: 3 已吊销
+    x-enum-descriptions:
+    - 0 未激活
+    - 1 已激活
+    - 2 已过期
+    - 3 已吊销
+    x-enum-varnames:
+    - StatusInactive
+    - StatusActive
+    - StatusExpired
+    - StatusRevoked
   service.ProductVersionData:
     properties:
       description:
@@ -517,43 +668,6 @@ definitions:
         - $ref: '#/definitions/entity.BindingStatus'
         description: 绑定状态，表示当前绑定的状态
     type: object
-  entity.Product:
-    properties:
-      description:
-        description: 产品详细描述
-        type: string
-      id:
-        description: 产品唯一标识符
-        type: integer
-      minSupportedVersionID:
-        description: 最低支持的版本ID，用于版本兼容性检查，按时间，在此之前发布的版本将无法使用
-        type: integer
-      name:
-        description: 产品名称，具有唯一性
-        type: string
-      versionList:
-        description: 产品版本列表
-        items:
-          $ref: '#/definitions/entity.Version'
-        type: array
-    type: object
-  entity.Version:
-    properties:
-      description:
-        description: 版本详细说明
-        type: string
-      id:
-        type: integer
-      releaseDate:
-        description: 版本发布时间
-        type: string
-      status:
-        description: 版本状态，用于标识版本是否可用
-        type: integer
-      versionCode:
-        description: 版本号，遵循语义化版本规范
-        type: string
-    type: object
 host: localhost:8080
 info:
   contact: {}
@@ -561,6 +675,267 @@ info:
   title: Nexus Core API
   version: 0.0.1
 paths:
+  /licenses/{id}/service-scope:
+    get:
+      parameters:
+      - description: License ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.LicenseServiceScopeData'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: Get license control service scope (admin only)
+      tags:
+      - licenses
+    put:
+      consumes:
+      - application/json
+      description: An empty allowlist becomes none. Only explicit all removes restrictions.
+      parameters:
+      - description: License ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Control service selection
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/service.ServiceScopeSelection'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.LicenseServiceScopeData'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: Replace license control service scope (admin only)
+      tags:
+      - licenses
+  /license/cleanInvalidLicense:
+    post:
+      consumes:
+      - application/json
+      description: Confirm a preview from POST /license-cleanups/preview. Rechecks
+        scope and skips changed records. Archives are read-only. Neither renewal nor
+        restoration is possible. Issue a new key and register again.
+      parameters:
+      - description: preview_id and confirm=true
+        in: body
+        name: confirmation
+        required: true
+        schema:
+          $ref: '#/definitions/service.LicenseCleanupCommand'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.LicenseCleanupResult'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.LicenseCleanupResult'
+              type: object
+      summary: Archive previewed expired and opted-in revoked licenses
+      tags:
+      - licenses
+  /license-cleanups/preview:
+    post:
+      consumes:
+      - application/json
+      description: Choose product_id or explicitly opt in to all_products. Uses expiry
+        or, for revoked licenses, last update strictly before cutoff. Revoked licenses
+        are excluded by default. Up to 500 licenses per batch. Preview expires in
+        15 minutes.
+      parameters:
+      - description: Scope and RFC3339 cutoff
+        in: body
+        name: options
+        required: true
+        schema:
+          $ref: '#/definitions/service.LicenseCleanupOptions'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.LicenseCleanupPreview'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: Preview expired licenses and optionally revoked licenses before a cutoff
+      tags:
+      - licenses
+  /license-cleanups/archived/{id}/renewals:
+    get:
+      description: For audit events including renewals without operation_id use GET
+        /audit-logs with resource_type=license and the original resource_id.
+      parameters:
+      - description: Original license ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Page
+        in: query
+        name: page
+        type: integer
+      - description: Page size
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/service.ArchivedLicenseRenewal'
+                  type: array
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: List archived renewal operations by license ID
+      tags:
+      - licenses
+  /license-cleanups/archived:
+    get:
+      parameters:
+      - description: Original license ID
+        in: query
+        name: license_id
+        type: integer
+      - description: Page
+        in: query
+        name: page
+        type: integer
+      - description: Page size
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/service.ArchivedLicense'
+                  type: array
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: List archived licenses by original ID
+      tags:
+      - licenses
   /products/versions/delete:
     post:
       consumes:
@@ -804,6 +1179,52 @@ paths:
       tags:
       - audit
   /control-commands:
+    get:
+      consumes:
+      - application/json
+      parameters:
+      - description: Node ID
+        in: query
+        name: node_id
+        type: integer
+      - description: Service identifier fuzzy filter
+        in: query
+        name: service_identifier
+        type: string
+      - description: Command status
+        in: query
+        name: status
+        type: integer
+      - description: Page
+        in: query
+        name: page
+        type: integer
+      - description: Page Size
+        in: query
+        name: page_size
+        type: integer
+      - description: Limit
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: List control commands
+      tags:
+      - control-commands
     post:
       consumes:
       - application/json
@@ -819,6 +1240,11 @@ paths:
       responses:
         "200":
           description: OK
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "202":
+          description: Dispatched with data.receipt_pending=true. Retry only the receipt
+            using data.id.
           schema:
             $ref: '#/definitions/api.CommonResponse'
         "400":
@@ -892,15 +1318,23 @@ paths:
       - application/json
       responses:
         "200":
-          description: OK
+          description: Stored receipt or identical terminal receipt
           schema:
             $ref: '#/definitions/api.CommonResponse'
         "400":
           description: Bad Request
           schema:
             $ref: '#/definitions/api.CommonResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflicting terminal receipt
           schema:
             $ref: '#/definitions/api.CommonResponse'
         "500":
@@ -1131,18 +1565,46 @@ paths:
     delete:
       consumes:
       - application/json
+      description: Confirm a preview from POST /license-cleanups/preview. Rechecks
+        scope and skips changed records. Archives are read-only. Neither renewal nor
+        restoration is possible. Issue a new key and register again.
+      parameters:
+      - description: preview_id and confirm=true
+        in: body
+        name: confirmation
+        required: true
+        schema:
+          $ref: '#/definitions/service.LicenseCleanupCommand'
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.LicenseCleanupResult'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
+          schema:
             $ref: '#/definitions/api.CommonResponse'
         "500":
           description: Internal Server Error
           schema:
-            $ref: '#/definitions/api.CommonResponse'
-      summary: Delete expired licenses
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.LicenseCleanupResult'
+              type: object
+      summary: Archive previewed expired and opted-in revoked licenses
       tags:
       - licenses
   /licenses/lookup:
@@ -1277,7 +1739,7 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.CommonResponse'
-      summary: Delete expired licenses
+      summary: Archive one license and remove its bindings
       tags:
       - licenses
     get:

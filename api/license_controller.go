@@ -33,6 +33,8 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 		licenses.POST("/lookup", c.GetByKey)
 		licenses.GET("", c.ListLicenses)
 		licenses.GET("/:id", c.GetByID)
+		licenses.GET("/:id/service-scope", c.GetServiceScope)
+		licenses.PUT("/:id/service-scope", c.ReplaceServiceScope)
 		licenses.PATCH("/:id", c.UpdateLicense)
 		licenses.DELETE("/:id", c.DeleteLicense)
 		licenses.POST("/:id/revoke", c.RevokeLicense)
@@ -41,7 +43,10 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 		licenses.DELETE("/:id/bindings", c.CleanLicenseBindings)
 	}
 	r.GET("/license-keys/:key", retiredLicenseKeyURL)
+	r.POST("/license-cleanups/preview", c.PreviewLicenseCleanup)
 	r.DELETE("/license-cleanups/invalid", c.CleanInvalidLicense)
+	r.GET("/license-cleanups/archived", c.ArchivedLicenses)
+	r.GET("/license-cleanups/archived/:id/renewals", c.ArchivedLicenseRenewals)
 
 	licenseGroup := r.Group("/license")
 	{
@@ -53,7 +58,7 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 		licenseGroup.POST("/deleteLicense", c.DeleteLicense)               // 删除许可证
 		licenseGroup.POST("/cleanLicenseBindings", c.CleanLicenseBindings) // 清理许可证绑定
 		licenseGroup.POST("/update", c.UpdateLicense)                      // 更新许可证信息
-		licenseGroup.POST("/cleanInvalidLicense", c.CleanInvalidLicense)   // 清理过期的许可证
+		licenseGroup.POST("/cleanInvalidLicense", c.CleanInvalidLicense)   // 同样要求预览及确认
 	}
 }
 
@@ -335,24 +340,8 @@ func (c *LicenseController) CleanLicenseBindings(ctx *gin.Context) {
 	Success(ctx, "renew success")
 }
 
-// CleanInvalidLicense 清理无效的 License 包括过期，和已经被吊销
-// @Summary Delete expired licenses
-// @Tags licenses
-// @Accept json
-// @Produce json
-// @Success 200 {object} api.CommonResponse
-// @Failure 500 {object} api.CommonResponse
-// @Router /license-cleanups/invalid [delete]
-func (c *LicenseController) CleanInvalidLicense(ctx *gin.Context) {
-	if err := c.ls.CleanInvalidLicense(ctx.Request.Context()); err != nil {
-		HandleError(ctx, err)
-		return
-	}
-	SuccessMsg(ctx, "invalid licenses deleted")
-}
-
 // DeleteLicense 删除单个license
-// @Summary Delete expired licenses
+// @Summary Archive one license and remove its bindings
 // @Tags licenses
 // @Accept json
 // @Produce json

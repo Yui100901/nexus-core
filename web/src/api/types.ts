@@ -52,6 +52,25 @@ export interface IssuedLicenseData extends LicenseData {
   license_key: string;
 }
 
+export interface LicenseCleanupOptions {
+  product_id?: number;
+  all_products: boolean;
+  include_revoked: boolean;
+  cutoff: string;
+}
+
+export interface LicenseCleanupPreview extends LicenseCleanupOptions {
+  preview_id: string;
+  expires_at: string;
+  expired: number;
+  revoked: number;
+  deferred: number;
+}
+
+export interface ArchivedLicense extends Pick<LicenseData, 'id' | 'product_id' | 'license_key_hint' | 'status'> {
+  archived_at: string;
+}
+
 export interface NodeData {
   id: number;
   device_code: string;
@@ -102,6 +121,18 @@ export interface ControlServiceData {
   status: number;
 }
 
+export interface ServiceScopeSelection {
+  mode: 'all' | 'allowlist' | 'none';
+  service_identifiers: string[];
+}
+
+export interface LicenseServiceScopeData extends ServiceScopeSelection {
+  license_id: number;
+  product_id: number;
+  legacy: boolean;
+  services: Array<Pick<ControlServiceData, 'identifier' | 'name' | 'product_id' | 'status'> & { allowed: boolean }>;
+}
+
 export interface NodeCapabilityData {
   id: number;
   node_id: number;
@@ -113,6 +144,7 @@ export interface NodeCapabilityData {
 }
 
 export interface ControlCommandData {
+  receipt_pending?: boolean;
   id: number;
   node_id: number;
   service_identifier: string;

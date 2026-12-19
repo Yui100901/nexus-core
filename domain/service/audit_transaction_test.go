@@ -81,7 +81,7 @@ func TestAuditCleanupFailureKeepsBindings(t *testing.T) {
 	f.register(t, "node")
 	requireSeatSuccess(t, f.licenseService.RevokeLicense(f.ctx, f.license.ID))
 	requireSeatSuccess(t, f.db.Exec("CREATE TRIGGER reject_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT,'unavailable'); END").Error)
-	if err := f.licenseService.CleanInvalidLicense(f.ctx); err == nil {
+	if err := cleanupForTest(t, f); err == nil {
 		t.Fatal("unaudited cleanup succeeded")
 	}
 	var count int64

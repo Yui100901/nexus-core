@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"nexus-core/global"
-	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 	"regexp"
 	"strings"
@@ -306,21 +305,8 @@ func (s *LicenseService) DeleteLicense(ctx context.Context, id uint) error {
 		if err != nil {
 			return WrapInternal("get license failed", err)
 		}
-		if err := tx.Where("license_id = ?", id).Delete(&model.NodeLicenseBinding{}).Error; err != nil {
-			return WrapInternal("delete license bindings failed", err)
-		}
-		if err := tx.Where("license_id = ?", id).Delete(&model.LicenseProductScope{}).Error; err != nil {
-			return WrapInternal("delete license product scopes failed", err)
-		}
-		if err := tx.Where("license_id = ?", id).Delete(&model.LicenseServiceScope{}).Error; err != nil {
-			return WrapInternal("delete license service scopes failed", err)
-		}
-		result := tx.Where("id = ?", id).Delete(&model.License{})
-		if result.Error != nil {
-			return WrapInternal("delete license failed", result.Error)
-		}
-		if result.RowsAffected == 0 {
-			return ErrNotFound("license not found")
+		if err := archiveLicenseRows(tx, []uint{id}); err != nil {
+			return WrapInternal("archive license failed", err)
 		}
 		return recordAuditLog(ctx, tx, "license", id, "delete", map[string]any{
 			"product_id": before.ProductID, "previous_status": ToEntityLicense(&before).CalculateStatus(time.Now()),
@@ -443,59 +429,6 @@ func sqliteLicensesAt(query *gorm.DB, now time.Time, target entity.LicenseStatus
 		}
 	}
 	return licenses, rows.Err()
-}
-
-// CleanInvalidLicense 删除所有过期的许可证，同时删除节点许可证绑定
-func (s *LicenseService) CleanInvalidLicense(ctx context.Context) error {
-	removed := make(map[uint]bool)
-	match := func(key *monitor.OnlineNodeKey) bool { return removed[key.LicenseID] }
-	return releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
-		// 与已过期筛选使用相同的判定，避免时区偏移误删仍然有效的授权。
-		now := time.Now()
-		expired := int(entity.StatusExpired)
-		query := tx.Model(&model.License{}).Select("id", "status", "expired_at").Clauses(clause.Locking{Strength: "UPDATE"})
-		rows, err := findLicensesAt(query, now, &expired, 0, 0)
-		if err != nil {
-			return err
-		}
-		var ids []uint
-		if err := tx.Model(&model.License{}).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("status = ?", entity.StatusRevoked).Pluck("id", &ids).Error; err != nil {
-			return err
-		}
-		for _, row := range rows {
-			ids = append(ids, row.ID)
-		}
-		if len(ids) == 0 {
-			return nil
-		}
-		for _, id := range ids {
-			removed[id] = true
-		}
-
-		// 删除节点绑定关系
-		if err := tx.Where("license_id IN ?", ids).Delete(&model.NodeLicenseBinding{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("license_id IN ?", ids).Delete(&model.LicenseProductScope{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("license_id IN ?", ids).Delete(&model.LicenseServiceScope{}).Error; err != nil {
-			return err
-		}
-
-		// 删除许可证
-		if err := tx.Where("id IN ?", ids).Delete(&model.License{}).Error; err != nil {
-			return err
-		}
-
-		for _, id := range ids {
-			if err := recordAuditLog(ctx, tx, "license", id, "clean_invalid", nil); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 // 客户端自行解释功能标识。不能静默修剪、截断或替换无效字符。

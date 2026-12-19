@@ -129,7 +129,7 @@ curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080
 curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/licenses/1/restore
 ```
 
-过期 License 可以通过正向续期恢复；吊销 License 需要先调用恢复接口，再执行续期。
+归档前，过期 License 可以正向续期，吊销 License 需要先恢复再续期。批量归档须先调用 `POST /license-cleanups/preview`，默认排除已吊销授权。归档后只能重新发放，详见[归档范围与历史查询](license-archive.md)。
 
 ## 注册与心跳
 

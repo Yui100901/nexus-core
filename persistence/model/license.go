@@ -21,6 +21,7 @@ type License struct {
 	CurrentNodeCount int        `gorm:"type:int;not null;default:0"`                     // 当前绑定数量
 	MaxConcurrent    int        `gorm:"type:int;not null;default:0"`                     // 并发限制 (0 = 不限制)
 	FeatureMask      string     `gorm:"type:varchar(255)"`                               // 客户端功能权益，与远控服务范围相互独立
+	ServiceScopeMode string     `gorm:"size:16;not null;default:''"`                     // 空值沿用存量范围规则，显式值 all、allowlist、none
 	Remark           *string    `gorm:"type:text"`                                       // 备注
 }
 

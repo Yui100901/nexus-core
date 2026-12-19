@@ -322,29 +322,6 @@ func isSupportedControlProtocol(protocol string) bool {
 	}
 }
 
-func validateLicenseControlServiceScope(ctx context.Context, licenseID uint, serviceIdentifier string) error {
-	var scopeCount int64
-	if err := global.DB.WithContext(ctx).Model(&model.LicenseServiceScope{}).
-		Where("license_id = ?", licenseID).
-		Count(&scopeCount).Error; err != nil {
-		return WrapInternal("count license service scopes failed", err)
-	}
-	if scopeCount == 0 {
-		return nil
-	}
-
-	var allowedCount int64
-	if err := global.DB.WithContext(ctx).Model(&model.LicenseServiceScope{}).
-		Where("license_id = ? AND service_identifier = ? AND status = ?", licenseID, serviceIdentifier, 1).
-		Count(&allowedCount).Error; err != nil {
-		return WrapInternal("count license service scope failed", err)
-	}
-	if allowedCount == 0 {
-		return ErrForbidden("license does not allow control service")
-	}
-	return nil
-}
-
 func validateControlNodeOnline(ctx context.Context, nodeID, bindingID uint, protocol string) error {
 	if protocol == "websocket" && DefaultControlWebSocketHub.IsOnline(bindingID) {
 		return nil
@@ -437,6 +414,14 @@ func dispatchHTTPControlCommand(ctx context.Context, command *model.ControlComma
 		})
 	}
 
+	// A license or service may have changed while the HTTP device ran.
+	serviceDef, err := NewControlService().getEnabledControlService(ctx, command.ServiceIdentifier)
+	if err != nil {
+		return afterDispatch(err)
+	}
+	if err := validateControlBinding(ctx, command.NodeID, command.BindingID, "", serviceDef); err != nil {
+		return afterDispatch(err)
+	}
 	completedAt := time.Now()
 	status := ControlCommandStatusSuccess
 	var errorMessage *string
