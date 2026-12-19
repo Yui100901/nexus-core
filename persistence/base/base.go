@@ -14,6 +14,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 //
@@ -143,6 +144,12 @@ func InitDatabase(cfg global.DBConnectConfig) (*gorm.DB, error) {
 	return db, err
 }
 
+// GORM logs interpolated SQL by default even on record-not-found. Driver
+// error messages may also include bound values, so do not log them verbatim.
+func databaseConfig() *gorm.Config {
+	return &gorm.Config{Logger: logger.Discard}
+}
+
 func InitDatabaseSqlite(cfg global.DBConnectConfig) (*gorm.DB, error) {
 	// if dsn is a file path, ensure parent directories exist
 	if cfg.DBPath != ":memory:" {
@@ -154,7 +161,7 @@ func InitDatabaseSqlite(cfg global.DBConnectConfig) (*gorm.DB, error) {
 		}
 	}
 
-	db, err := gorm.Open(sqlite.Open(cfg.DBPath), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(cfg.DBPath), databaseConfig())
 	if err != nil {
 		fmt.Println("Failed to connect Sqlite!")
 		return nil, err
@@ -165,7 +172,7 @@ func InitDatabaseSqlite(cfg global.DBConnectConfig) (*gorm.DB, error) {
 
 func InitDatabaseMysql(cfg global.DBConnectConfig) (*gorm.DB, error) {
 	// 尝试连接 MySQL
-	db, err := gorm.Open(mysql.Open(cfg.DBPath), &gorm.Config{})
+	db, err := gorm.Open(mysql.Open(cfg.DBPath), databaseConfig())
 	if err != nil {
 		fmt.Println("Failed to connect MySQL!")
 		return nil, err
@@ -175,7 +182,7 @@ func InitDatabaseMysql(cfg global.DBConnectConfig) (*gorm.DB, error) {
 }
 
 func InitDatabasePostgres(cfg global.DBConnectConfig) (*gorm.DB, error) {
-	db, err := gorm.Open(postgres.Open(cfg.DBPath), &gorm.Config{})
+	db, err := gorm.Open(postgres.Open(cfg.DBPath), databaseConfig())
 	if err != nil {
 		fmt.Println("Failed to connect Postgres!")
 		return nil, err

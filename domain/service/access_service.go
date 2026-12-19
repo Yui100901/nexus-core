@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"nexus-core/domain/entity"
 	"nexus-core/global"
 	"nexus-core/monitor"
@@ -140,7 +139,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			NodeID:             node.ID,
 			LicenseID:          license.ID,
 			ProductID:          productID,
-			LicenseKey:         license.LicenseKey,
+			LicenseKeyHint:     licenseKeyHint(license.LicenseKey),
 			LicenseStatus:      int(license.Status),
 			FeatureMask:        license.FeatureMask,
 			MaxNodes:           license.MaxNodes,
@@ -223,13 +222,11 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 		return nil, ErrConflict("binding not bound")
 	}
 
-	onlineKey := fmt.Sprintf("%d|%s|%s", productID, node.DeviceCode, license.LicenseKey)
+	seat := monitor.NewOnlineNodeKey(productID, node.ID, license.ID)
+	onlineKey := seat.Key()
 
 	// 并发检查，同一个节点刷新心跳不占用新的并发名额。
-	totalConcurrent := monitor.GlobalStat.GetConcurrentByLicenseForProduct(license.LicenseKey, productID)
-	if monitor.GlobalStat.HasOnlineNode(onlineKey) {
-		totalConcurrent--
-	}
+	totalConcurrent := monitor.GlobalStat.CountOtherSeats(seat)
 	if !license.ValidateConcurrentLimit(totalConcurrent) {
 		return nil, ErrConflict("maximum concurrent exceeded")
 	}

@@ -25,7 +25,7 @@ type License struct {
 	ID               uint
 	LifecycleVersion uint64        // 从数据库读取的授权版本
 	ProductID        uint          // 产品id
-	LicenseKey       string        // 许可证密钥，用于客户端验证
+	LicenseKey       string        `json:"-"` // 许可证密钥，用于客户端验证
 	ValidityHours    int           // 有效时长（小时），从激活时刻开始计算
 	IssuedAt         time.Time     // 颁发时间，许可证创建时设置
 	ActivatedAt      *time.Time    // 激活时间，首次激活时设置

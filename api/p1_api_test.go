@@ -68,7 +68,7 @@ func TestP1AccessLicenseNodeAndMonitorAPI(t *testing.T) {
 		t.Fatalf("heartbeat should include pending control summary: %#v", heartbeatData)
 	}
 
-	gotLicense := doJSON(t, router, http.MethodGet, "/license-keys/"+licenseKey, nil)
+	gotLicense := doJSON(t, router, http.MethodPost, "/licenses/lookup", map[string]interface{}{"license_key": licenseKey})
 	if gotLicense.Code != CodeOK {
 		t.Fatalf("get license by key code = %d body = %#v", gotLicense.Code, gotLicense)
 	}

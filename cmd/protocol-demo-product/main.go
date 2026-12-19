@@ -118,7 +118,7 @@ func run(c client, deviceCode string, httpListen string) error {
 	if err != nil {
 		return fmt.Errorf("create license: %w", err)
 	}
-	fmt.Printf("license: id=%d key=%s\n", license.ID, license.LicenseKey)
+	fmt.Printf("license: id=%d\n", license.ID)
 
 	register, err := postJSON[registerResult](c, "/access/register", map[string]interface{}{
 		"device_code":  deviceCode,
@@ -483,10 +483,10 @@ func doJSON[T any](c client, req *http.Request) (T, error) {
 	}
 	var common commonResponse
 	if err := json.Unmarshal(raw, &common); err != nil {
-		return zero, fmt.Errorf("invalid response status=%d body=%s: %w", resp.StatusCode, string(raw), err)
+		return zero, fmt.Errorf("invalid response status=%d", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || common.Code < 200 || common.Code >= 300 {
-		return zero, fmt.Errorf("status=%d code=%d message=%s body=%s", resp.StatusCode, common.Code, common.Message, string(raw))
+		return zero, fmt.Errorf("status=%d code=%d", resp.StatusCode, common.Code)
 	}
 	if len(common.Data) == 0 || string(common.Data) == "null" || string(common.Data) == `""` {
 		return zero, nil

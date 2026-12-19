@@ -88,11 +88,16 @@ curl -X POST http://localhost:8080/licenses/batch \
   }'
 ```
 
+单发及批量发放仅在创建响应中返回完整 Key，请立即安全保存。查询仅提供脱敏尾号，详见[凭据交付与迁移](license-key-handling.md)。
+
 查询、更新、续期、吊销和恢复：
 
 ```bash
 curl http://localhost:8080/licenses/1
-curl http://localhost:8080/license-keys/YOUR_LICENSE_KEY
+curl 'http://localhost:8080/licenses?license_key_suffix=1234'
+curl -X POST http://localhost:8080/licenses/lookup \
+  -H "Content-Type: application/json" \
+  -d '{"license_key":"YOUR_LICENSE_KEY"}'
 
 curl -X PATCH http://localhost:8080/licenses/1 \
   -H "Content-Type: application/json" \

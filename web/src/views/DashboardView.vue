@@ -74,14 +74,14 @@ onMounted(load);
             <tr>
               <th>产品 ID</th>
               <th>设备码</th>
-              <th>License Key</th>
+              <th>License ID</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="node in online?.nodes || []" :key="`${node.product_id}-${node.device_code}`">
+            <tr v-for="node in online?.nodes || []" :key="`${node.product_id}-${node.node_id}-${node.license_id}`">
               <td>{{ node.product_id }}</td>
               <td>{{ node.device_code }}</td>
-              <td class="mono">{{ node.license_key }}</td>
+              <td class="mono">{{ node.license_id }}</td>
             </tr>
             <tr v-if="!online?.nodes.length">
               <td colspan="3" class="empty-cell">暂无在线节点</td>

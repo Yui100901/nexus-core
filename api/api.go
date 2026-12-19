@@ -95,7 +95,8 @@ func HandleError(ctx *gin.Context, err error) {
 	case service.ErrorKindConflict:
 		Conflict(ctx, err.Error())
 	default:
-		InternalError(ctx, err.Error())
+		// A database error may contain a credential or a bound SQL parameter.
+		InternalError(ctx, "internal server error")
 	}
 }
 

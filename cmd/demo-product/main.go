@@ -39,16 +39,15 @@ type licenseData struct {
 }
 
 type registerResult struct {
-	NodeID             uint   `json:"node_id"`
-	LicenseID          uint   `json:"license_id"`
-	ProductID          uint   `json:"product_id"`
-	LicenseKey         string `json:"license_key"`
-	LicenseStatus      int    `json:"license_status"`
-	MaxNodes           int    `json:"max_nodes"`
-	CurrentNodeCount   int    `json:"current_node_count"`
-	MaxConcurrent      int    `json:"max_concurrent"`
-	HeartbeatInterval  int    `json:"heartbeat_interval"`
-	BindingEstablished bool   `json:"binding_established"`
+	NodeID             uint `json:"node_id"`
+	LicenseID          uint `json:"license_id"`
+	ProductID          uint `json:"product_id"`
+	LicenseStatus      int  `json:"license_status"`
+	MaxNodes           int  `json:"max_nodes"`
+	CurrentNodeCount   int  `json:"current_node_count"`
+	MaxConcurrent      int  `json:"max_concurrent"`
+	HeartbeatInterval  int  `json:"heartbeat_interval"`
+	BindingEstablished bool `json:"binding_established"`
 }
 
 type heartbeatResult struct {
@@ -125,7 +124,7 @@ func (c client) run(productName, versionCode, deviceCode string, heartbeatCount 
 	if err != nil {
 		return fmt.Errorf("create license: %w", err)
 	}
-	fmt.Printf("created license: id=%d key=%s\n", license.ID, license.LicenseKey)
+	fmt.Printf("created license: id=%d\n", license.ID)
 
 	register, err := postJSON[registerResult](c, "/access/register", map[string]interface{}{
 		"device_code":  deviceCode,
@@ -190,10 +189,10 @@ func postJSON[T any](c client, path string, payload interface{}) (T, error) {
 
 	var common commonResponse
 	if err := json.Unmarshal(raw, &common); err != nil {
-		return zero, fmt.Errorf("invalid response status=%d body=%s: %w", resp.StatusCode, string(raw), err)
+		return zero, fmt.Errorf("invalid response status=%d", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || common.Code < 200 || common.Code >= 300 {
-		return zero, fmt.Errorf("status=%d code=%d message=%s body=%s", resp.StatusCode, common.Code, common.Message, string(raw))
+		return zero, fmt.Errorf("status=%d code=%d", resp.StatusCode, common.Code)
 	}
 	if len(common.Data) == 0 || string(common.Data) == "null" || string(common.Data) == `""` {
 		return zero, nil

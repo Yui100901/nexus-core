@@ -51,13 +51,17 @@ func (c *CreateLicenseCommand) Validate() error {
 	return nil
 }
 
+type LookupLicenseCommand struct {
+	LicenseKey string `json:"license_key" binding:"required"`
+}
+
 type LicenseData struct {
-	ID            uint    `json:"id"`             // 许可证ID
-	ProductID     uint    `json:"product_id"`     // 产品ID
-	LicenseKey    string  `json:"license_key"`    // 许可证密钥
-	ValidityHours int     `json:"validity_hours"` // 有效时长（小时）
-	Status        int     `json:"status"`         // 状态
-	Remark        *string `json:"remark"`         // 备注
+	ID             uint    `json:"id"`               // 许可证ID
+	ProductID      uint    `json:"product_id"`       // 产品ID
+	LicenseKeyHint string  `json:"license_key_hint"` // 脱敏标识
+	ValidityHours  int     `json:"validity_hours"`   // 有效时长（小时）
+	Status         int     `json:"status"`           // 状态
+	Remark         *string `json:"remark"`           // 备注
 }
 
 // UpdateLicenseCommand 更新许可证的命令对象

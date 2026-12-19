@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"fmt"
-	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,84 +12,91 @@ import (
 // @Date 2026/1/31 16 52
 //
 
+// OnlineNodeKey contains only internal IDs. It must never contain a device code or credential.
 type OnlineNodeKey struct {
-	ProductID  uint
-	DeviceCode string
-	LicenseKey string
+	ProductID uint
+	NodeID    uint
+	LicenseID uint
 }
 
-func NewOnlineNodeKey(productID uint, deviceCode string, licenseKey string) *OnlineNodeKey {
-	return &OnlineNodeKey{
-		ProductID:  productID,
-		DeviceCode: deviceCode,
-		LicenseKey: licenseKey,
-	}
+func NewOnlineNodeKey(productID, nodeID, licenseID uint) *OnlineNodeKey {
+	return &OnlineNodeKey{ProductID: productID, NodeID: nodeID, LicenseID: licenseID}
 }
 
-// From 将字符串解析为 OnlineNodeKey
-// 格式: "ProductID|DeviceCode|LicenseKey"
 func From(key string) (*OnlineNodeKey, error) {
-	keys := strings.Split(key, "|")
-	if len(keys) != 3 {
-		return nil, fmt.Errorf("invalid key format: %s", key)
+	parts := strings.Split(key, "|")
+	var ids [3]uint
+	if len(parts) != len(ids) {
+		return nil, fmt.Errorf("invalid online ID format")
 	}
-
-	// 转换 ProductID
-	id, err := strconv.ParseUint(keys[0], 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("invalid productID: %v", err)
+	for i, part := range parts {
+		id, err := strconv.ParseUint(part, 10, strconv.IntSize)
+		if err != nil || id == 0 || part[0] == '0' {
+			return nil, fmt.Errorf("invalid online ID")
+		}
+		ids[i] = uint(id)
 	}
-
-	return NewOnlineNodeKey(uint(id), keys[1], keys[2]), nil
+	return NewOnlineNodeKey(ids[0], ids[1], ids[2]), nil
 }
 
-// Key 将 OnlineNodeKey 序列化为字符串
 func (k *OnlineNodeKey) Key() string {
-	return fmt.Sprintf("%d|%s|%s", k.ProductID, k.DeviceCode, k.LicenseKey)
+	return fmt.Sprintf("%d|%d|%d", k.ProductID, k.NodeID, k.LicenseID)
 }
 
 type OnlineStat struct {
 	mu        sync.Mutex
-	OnlineMap map[string]*OnlineNodeKey
+	onlineMap map[string]*OnlineNodeKey
+	occupied  map[[2]uint]int
 }
 
 func NewOnlineStat() *OnlineStat {
 	return &OnlineStat{
-		mu:        sync.Mutex{},
-		OnlineMap: make(map[string]*OnlineNodeKey),
+		occupied:  make(map[[2]uint]int),
+		onlineMap: make(map[string]*OnlineNodeKey),
 	}
 }
 
 func (s *OnlineStat) AddOnlineNode(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, ok := s.onlineMap[id]; ok {
+		return
+	}
 	onlineNodeKey, err := From(id)
 	if err != nil {
 		return
 	}
-	s.OnlineMap[id] = onlineNodeKey
+	s.onlineMap[id] = onlineNodeKey
+	s.occupied[[2]uint{onlineNodeKey.ProductID, onlineNodeKey.LicenseID}]++
 }
 
 func (s *OnlineStat) HasOnlineNode(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.OnlineMap[id]
+	_, ok := s.onlineMap[id]
 	return ok
 }
 
 func (s *OnlineStat) RemoveOnlineNode(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.OnlineMap, id)
+	if n, ok := s.onlineMap[id]; ok {
+		delete(s.onlineMap, id)
+		scope := [2]uint{n.ProductID, n.LicenseID}
+		if s.occupied[scope] <= 1 {
+			delete(s.occupied, scope)
+		} else {
+			s.occupied[scope]--
+		}
+	}
 }
 
 func (s *OnlineStat) Snapshot() []OnlineNodeKey {
 	s.mu.Lock()
-	onlineMapCopy := maps.Clone(s.OnlineMap)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 
-	nodes := make([]OnlineNodeKey, 0, len(onlineMapCopy))
-	for _, onlineNodeKey := range onlineMapCopy {
+	nodes := make([]OnlineNodeKey, 0, len(s.onlineMap))
+	for _, onlineNodeKey := range s.onlineMap {
 		nodes = append(nodes, *onlineNodeKey)
 	}
 	return nodes
@@ -106,10 +112,10 @@ func (s *OnlineStat) CountByProduct(productID uint) int {
 	return count
 }
 
-func (s *OnlineStat) CountByLicense(licenseKey string) int {
+func (s *OnlineStat) CountByLicense(licenseID uint) int {
 	count := 0
 	for _, onlineNodeKey := range s.Snapshot() {
-		if onlineNodeKey.LicenseKey == licenseKey {
+		if onlineNodeKey.LicenseID == licenseID {
 			count++
 		}
 	}
@@ -117,25 +123,29 @@ func (s *OnlineStat) CountByLicense(licenseKey string) int {
 }
 
 // GetConcurrentByLicenseForProduct 获取许可证下某个产品并发使用情况
-func (s *OnlineStat) GetConcurrentByLicenseForProduct(licenseKey string, productID uint) int {
+func (s *OnlineStat) GetConcurrentByLicenseForProduct(licenseID uint, productID uint) int {
 	s.mu.Lock()
-	onlineMapCopy := maps.Clone(s.OnlineMap)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 
-	res := 0
-	for _, onlineNodeKey := range onlineMapCopy {
-		if onlineNodeKey.LicenseKey == licenseKey && onlineNodeKey.ProductID == productID {
-			res++
-		}
+	return s.occupied[[2]uint{productID, licenseID}]
+}
+
+// CountOtherSeats returns the number of seats in the same allocation excluding this node.
+func (s *OnlineStat) CountOtherSeats(key *OnlineNodeKey) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := s.occupied[[2]uint{key.ProductID, key.LicenseID}]
+	if _, exists := s.onlineMap[key.Key()]; exists {
+		count--
 	}
-	return res
+	return count
 }
 
 // GetOnlineLicense 获取所有许可证的在线情况
-func (s *OnlineStat) GetOnlineLicense(licenseKey string) map[string]struct{} {
+func (s *OnlineStat) GetOnlineLicense(licenseID uint) map[string]struct{} {
 	m := map[string]struct{}{}
 	for _, onlineNodeKey := range s.Snapshot() {
-		if onlineNodeKey.LicenseKey == licenseKey {
+		if onlineNodeKey.LicenseID == licenseID {
 			m[onlineNodeKey.Key()] = struct{}{}
 		}
 	}
@@ -143,64 +153,10 @@ func (s *OnlineStat) GetOnlineLicense(licenseKey string) map[string]struct{} {
 }
 
 func (s *OnlineStat) OnNodeStateChange(node *Node, from, to NodeState) {
-
-	// Init → Online（首次创建）
-	if from == StateInit && to == StateOnline {
-		fmt.Printf("Node %s: Init → Online (first seen)\n", node.ID)
+	switch to {
+	case StateOnline:
 		s.AddOnlineNode(node.ID)
-		return
-	}
-
-	// Online → Offline（超时）
-	if from == StateOnline && to == StateOffline {
-		fmt.Printf("Node %s: Online → Offline (timeout)\n", node.ID)
+	case StateOffline, StateRemoved:
 		s.RemoveOnlineNode(node.ID)
-		return
 	}
-
-	// Offline → Online（心跳恢复）
-	if from == StateOffline && to == StateOnline {
-		fmt.Printf("Node %s: Offline → Online (heartbeat recovery)\n", node.ID)
-		s.AddOnlineNode(node.ID)
-		return
-	}
-
-	//// Offline → Removed（离线太久被清理）
-	//if from == StateOffline && to == StateRemoved {
-	//	fmt.Printf("Node %s: Offline → Removed (cleanup)\n", node.ID)
-	//	return
-	//}
-
-	//// Online → Removed（理论上不会发生）
-	//if from == StateOnline && to == StateRemoved {
-	//	fmt.Printf("Node %s: Online → Removed (unexpected)\n", node.ID)
-	//	return
-	//}
-	//
-	//// Init → Removed（理论上不会发生）
-	//if from == StateInit && to == StateRemoved {
-	//	fmt.Printf("Node %s: Init → Removed (unexpected)\n", node.ID)
-	//	return
-	//}
-	//
-	//// Offline → Offline（状态未变，不应触发事件）
-	//if from == StateOffline && to == StateOffline {
-	//	fmt.Printf("Node %s: Offline → Offline (should not happen)\n", node.ID)
-	//	return
-	//}
-	//
-	//// Online → Online（状态未变，不应触发事件）
-	//if from == StateOnline && to == StateOnline {
-	//	fmt.Printf("Node %s: Online → Online (should not happen)\n", node.ID)
-	//	return
-	//}
-	//
-	//// Removed → anything（Removed 是终态）
-	//if from == StateRemoved {
-	//	fmt.Printf("Node %s: Removed → %s (invalid transition)\n", node.ID, to)
-	//	return
-	//}
-	//
-	//// 兜底
-	//fmt.Printf("Node %s: %s → %s (unknown transition)\n", node.ID, from, to)
 }
