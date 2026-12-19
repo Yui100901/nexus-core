@@ -18,6 +18,7 @@ const (
 	ControlCommandSucceeded
 	ControlCommandFailed
 	ControlCommandTimeout
+	ControlCommandInvalidated
 )
 
 type ControlService struct {

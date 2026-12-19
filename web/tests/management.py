@@ -294,9 +294,61 @@ async def check_license_renewal(ctx):
     assert [row['validity_hours'] for row in rows] == [72, 60]
 
     await hours.fill('-12')
-    await renew.dblclick(delay=35)
+    await renew.click()
+    await button(p.get_by_role('dialog'), '确认缩期').dblclick(delay=35)
     await expect(hours).to_have_value('')
     assert rows[0]['validity_hours'] == 60 and len(calls) == len(ledger) + 1 == 5
+
+
+async def check_renewal_drafts(ctx):
+    before, renewed, shortened = ('2099-01-01T00:00:00Z', '2099-01-02T00:00:00Z', '2099-01-01T12:00:00Z')
+    rows = [{'id': i, 'product_id': 11, 'status': 1, 'max_nodes': 2, 'max_concurrent': 1,
+             'validity_hours': 48, 'expired_at': before} for i in (7, 8)]
+    writes = []
+
+    async def handler(req, url):
+        if url.path == '/licenses':
+            return rows
+        if req.method == 'POST' and url.path.endswith('/renew'):
+            hours = req.post_data_json['extra_hours']
+            writes.append((url.path, hours))
+            rows[0]['validity_hours'] += hours
+            rows[0]['expired_at'] = renewed if hours == 24 else shortened
+            return 'renewed'
+        return {}
+
+    p = await mock_page(ctx, '/licenses', handler)
+    await login(p)
+    dialog = p.locator('form.modal-panel')
+    hours = dialog.get_by_label('续期小时')
+    renew = button(dialog, '续期')
+    edit = button(p.locator('.license-list'), '编辑')
+    for row in (edit.first, edit.first, edit.last):
+        await row.click()
+        await expect(hours).to_have_value('')
+        await expect(renew).to_be_disabled()
+        await hours.fill('-12')
+        await dialog.get_by_title('关闭').click()
+
+    # The preview must use the updated row even without reopening the editor.
+    await edit.first.click()
+    await hours.fill('24')
+    await renew.click()
+    await expect(hours).to_have_value('')
+    await hours.fill('-12')
+    await renew.click()
+    confirm = p.get_by_role('dialog')
+    await expect(confirm).to_contain_text('License #7 的有效期缩短 12 小时')
+    for stamp in (renewed, shortened):
+        local = await p.evaluate('v => new Date(v).toLocaleString()', stamp)
+        await expect(confirm).to_contain_text(local)
+    await button(confirm, '取消').click()
+    await expect(confirm).to_have_count(0)
+    assert writes == [('/licenses/7/renew', 24)]
+    await hours.press('Enter')
+    await button(confirm, '确认缩期').click()
+    await expect(hours).to_have_value('')
+    assert writes == [('/licenses/7/renew', 24), ('/licenses/7/renew', -12)]
 
 
 async def check_license_archive(ctx):
@@ -789,6 +841,8 @@ async def check_device_credentials(ctx):
             return {'status': 'ok'}
         if url.path == '/control-commands' and req.method == 'POST':
             return {'id': 42, 'receipt_pending': True, 'status': 1}
+        if url.path == '/control-commands' and parse_qs(url.query).get('status') == ['6']:
+            return [{'id': 43, 'node_id': 11, 'service_identifier': 'retired', 'status': 6}]
         if url.path == '/access/register':
             return {'node_id': 11, 'node_token': 'device-private', 'feature_mask': 'tier.pro'}
         if url.path == '/access/heartbeat':
@@ -813,6 +867,11 @@ async def check_device_credentials(ctx):
     async with p.expect_response(BASE + '/control-commands/42/complete'):
         await button(p, '提交回执').click()
     await expect(token).to_have_value('')
+    await p.locator('.filters select').select_option(label='已失效')
+    await button(p, '筛选').click()
+    retired = p.locator('tbody tr').filter(has_text='retired')
+    await expect(retired).to_contain_text('已失效')
+    await expect(button(retired, '回执')).to_be_disabled()
     await p.goto(UI + '/access-lab')
     await expect(button(p, '退出管理')).to_be_visible()
     key = p.get_by_label('License Key')
@@ -848,7 +907,7 @@ async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium)
         for test in (check_environment, check_initial_features, check_license_patch, check_license_renewal,
-                     check_license_archive,
+                     check_renewal_drafts, check_license_archive,
                      check_nodes, check_node_status, check_auth, check_device_credentials,
                      check_release_plan, check_product_status, check_service_scope):
             ctx = await browser.new_context(offline=True, service_workers='block', timezone_id='Asia/Shanghai',

@@ -99,11 +99,14 @@ func (id nodeIdentity) authorize(ctx context.Context, nodeID uint, serviceDef *m
 }
 
 func validateControlBinding(ctx context.Context, nodeID, bindingID uint, digest string, serviceDef *model.ControlService) error {
+	return validateControlBindingIn(ctx, global.DB.WithContext(ctx), nodeID, bindingID, digest, serviceDef)
+}
+
+func validateControlBindingIn(ctx context.Context, db *gorm.DB, nodeID, bindingID uint, digest string, serviceDef *model.ControlService) error {
 	if !ControlEnabled() || nodeID == 0 || bindingID == 0 {
 		return ErrForbidden("valid control binding required")
 	}
 	var binding model.NodeLicenseBinding
-	db := global.DB.WithContext(ctx)
 	query := db.Where("id = ? AND node_id = ? AND status = ? AND control_token_hash <> ''", bindingID, nodeID, entity.BindingStatusBound)
 	if digest != "" {
 		query = query.Where("control_token_hash = ?", digest)

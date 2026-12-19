@@ -168,7 +168,7 @@ curl -H "Authorization: Bearer $NEXUS_NODE_TOKEN" -X POST http://localhost:8080/
 }
 ```
 
-节点可据此决定是否主动查询或等待 MQTT/WebSocket 控制消息。
+`count` 统计当前绑定下仍有权限处理的全部在途指令，`command_ids` 按 ID 降序最多返回 10 项。收紧服务范围会同时过滤数量和 ID。恢复权限后，原绑定仍能看到未结束的指令。
 
 ## 7. 查询指令结果
 
@@ -184,6 +184,7 @@ curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" http://localhost:8080/control
 - `3`：success，执行成功。
 - `4`：failed，执行失败。
 - `5`：timeout，执行超时。
+- `6` 表示绑定已失效，服务端停止等待回执。参见[绑定失效和临时权限收紧](control-audit.md#绑定失效和临时权限收紧)。
 
 ## 8. 协议转换测试产品
 

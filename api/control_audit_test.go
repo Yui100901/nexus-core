@@ -225,3 +225,41 @@ func TestControlReceiptRecoveryAndIdempotency(t *testing.T) {
 		}
 	}
 }
+
+func TestUnbindDuringHTTPControlDispatch(t *testing.T) {
+	s := newSimpleProductScenario(t, 1, 1)
+	s.router = defaultRoutes(t)
+	token := s.register(t, "http-node")["node_token"].(string)
+	if code, _, err := s.heartbeatRaw("http-node"); code != 200 || err != nil {
+		t.Fatalf("heartbeat: %d %v", code, err)
+	}
+	node := s.nodes["http-node"]
+	createScopeService(t, s.router, "ping", 0)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Interleave unbind between dispatch and the synchronous receipt.
+		status, _, err := doJSONRaw(s.router, "DELETE", "/node-bindings", gin.H{"node_id": node, "license_id": s.licenseID})
+		if err != nil || status != 200 {
+			t.Errorf("unbind: %d %v", status, err)
+		}
+		_ = json.NewEncoder(w).Encode(gin.H{"late": true})
+	}))
+	defer receiver.Close()
+	doJSONWithToken(t, s.router, token, "POST", "/node-capabilities", gin.H{
+		"node_id": node, "service_identifier": "ping", "protocol": "http", "endpoint": receiver.URL, "schema": gin.H{},
+	})
+	cmd := doJSON(t, s.router, "POST", "/control-commands", gin.H{
+		"node_id": node, "service_identifier": "ping", "payload": gin.H{},
+	}).Data.(map[string]any)
+	if cmd["status"] != float64(service.ControlCommandStatusInvalidated) || cmd["receipt_pending"] == true || cmd["result"] != nil {
+		t.Fatalf("late HTTP response overrode invalidation: %v", cmd)
+	}
+	newToken := s.register(t, "http-node")["node_token"].(string)
+	path := "/control-commands/" + uintString(uint(cmd["id"].(float64)))
+	for _, nodeToken := range []string{token, newToken} {
+		expectStatus(t, s.router, nodeToken, "POST", path+"/complete", gin.H{"status": "success"}, 403)
+	}
+	rows := doJSON(t, s.router, "GET", "/control-commands?status=6", nil).Data.([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["id"] != cmd["id"] {
+		t.Fatal("invalidated command missing from admin history")
+	}
+}

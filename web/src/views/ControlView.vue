@@ -95,7 +95,9 @@ async function createCommand() {
   try {
     const command = await api.createControlCommand({ ...commandForm, payload: parseJson(commandForm.payload) });
     showCreateCommand.value = false;
-    if (command.receipt_pending) {
+    if (command.status === 6) {
+      notifyError(`指令 #${command.id} 的设备绑定已失效，已停止等待回执`);
+    } else if (command.receipt_pending) {
       pendingReceipts.add(command.id);
     } else {
       notifySuccess(`指令 #${command.id} 已创建`);
@@ -413,6 +415,7 @@ onMounted(() => {
               <option :value="3">成功</option>
               <option :value="4">失败</option>
               <option :value="5">超时</option>
+              <option :value="6">已失效</option>
             </select>
           </label>
           <label>页码<input v-model.number="commandQuery.page" type="number" min="1" /></label>
@@ -430,7 +433,7 @@ onMounted(() => {
               <td>
                 <div class="button-row wrap">
                   <button class="secondary-button" type="button" @click="run(() => api.getControlCommand(item.id))"><Search :size="15" /> 查看</button>
-                  <button class="primary-button" type="button" @click="completeForm.id = item.id">回执</button>
+                  <button class="primary-button" type="button" :disabled="item.status === 6" @click="completeForm.id = item.id">回执</button>
                 </div>
               </td>
             </tr>

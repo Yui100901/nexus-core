@@ -306,6 +306,9 @@ func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
 			Updates(unbindFields()).Error; err != nil {
 			return WrapInternal("remove license bindings failed", err)
 		}
+		if err := invalidateLicenseCommands(tx, []uint{id}); err != nil {
+			return err
+		}
 		if err := resetLicenseNodeCount(ctx, tx, id); err != nil {
 			return WrapInternal("reset license node count failed", err)
 		}

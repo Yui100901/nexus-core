@@ -58,6 +58,9 @@ func main() {
 	base.MainDBManager = base.InitDBManager(cfg.DBConfig)
 	global.DB = base.MainDBManager.GetDefaultDB()
 	base.AutoMigrate(global.DB)
+	if err := service.ReconcileControlCommands(context.Background(), global.DB); err != nil {
+		panic(fmt.Sprintf("reconcile control commands: %v", err))
+	}
 	r := api.WebEngine
 
 	// register default routes

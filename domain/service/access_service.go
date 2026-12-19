@@ -204,7 +204,7 @@ func (s *AccessService) heartbeat(ctx context.Context, deviceCode string, produc
 
 	// A confirmed heartbeat remains successful even if the optional command
 	// summary is temporarily unavailable. Retry the summary on the next beat.
-	pendingControl, err := getPendingControlSummary(ctx, binding.NodeID, binding.ID)
+	pendingControl, err := getPendingControlSummary(ctx, binding.NodeLicenseBinding)
 	if err != nil {
 		log.Printf("pending control summary unavailable for node %d", binding.NodeID)
 	}
@@ -374,40 +374,42 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	return &confirmedHeartbeat{NodeLicenseBinding: &binding, license: license}, nil
 }
 
-func getPendingControlSummary(ctx context.Context, nodeID, bindingID uint) (*PendingControlSummary, error) {
+func getPendingControlSummary(ctx context.Context, binding *model.NodeLicenseBinding) (*PendingControlSummary, error) {
+	summary := &PendingControlSummary{CommandIDs: []uint{}}
 	if !ControlEnabled() {
-		return &PendingControlSummary{CommandIDs: []uint{}}, nil
-	}
-	statuses := []int{
-		ControlCommandStatusPending,
-		ControlCommandStatusSent,
-		ControlCommandStatusRunning,
+		return summary, nil
 	}
 
-	var count int64
-	if err := global.DB.WithContext(ctx).Model(&model.ControlCommand{}).
-		Where("node_id = ? AND binding_id = ? AND status IN ?", nodeID, bindingID, statuses).
-		Count(&count).Error; err != nil {
-		return nil, WrapInternal("count pending control commands failed", err)
+	db := global.DB.WithContext(ctx)
+	scope, err := loadServiceScope(db, binding.LicenseID)
+	if err != nil {
+		return nil, err
+	}
+	if scope.Mode == scopeNone {
+		return summary, nil
+	}
+	services := db.Model(&model.ControlService{}).Select("identifier").
+		Where("status = ? AND (product_id IS NULL OR product_id = ?)", ControlServiceStatusEnabled, scope.ProductID)
+	if scope.Mode == scopeAllowlist {
+		services = services.Where("identifier IN ?", scope.ServiceIdentifiers)
 	}
 
-	var commands []model.ControlCommand
-	if err := global.DB.WithContext(ctx).
-		Select("id").
-		Where("node_id = ? AND binding_id = ? AND status IN ?", nodeID, bindingID, statuses).
-		Order("id DESC").
-		Limit(10).
-		Find(&commands).Error; err != nil {
+	// Count and page the same filtered set. A newer, disallowed command must
+	// neither disclose its ID nor crowd an allowed one out of the top ten.
+	var rows []struct {
+		ID    uint
+		Total int
+	}
+	if err := inFlightCommands(db).
+		Select("id, COUNT(*) OVER () AS total").
+		Where("node_id = ? AND binding_id = ?", binding.NodeID, binding.ID).
+		Where("service_identifier IN (?)", services).
+		Order("id DESC").Limit(10).Find(&rows).Error; err != nil {
 		return nil, WrapInternal("list pending control commands failed", err)
 	}
-
-	commandIDs := make([]uint, 0, len(commands))
-	for _, command := range commands {
-		commandIDs = append(commandIDs, command.ID)
+	for _, row := range rows {
+		summary.Count = row.Total
+		summary.CommandIDs = append(summary.CommandIDs, row.ID)
 	}
-
-	return &PendingControlSummary{
-		Count:      int(count),
-		CommandIDs: commandIDs,
-	}, nil
+	return summary, nil
 }

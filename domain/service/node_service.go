@@ -206,6 +206,9 @@ func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
 		if result.RowsAffected == 0 {
 			return ErrNotFound("node not found")
 		}
+		if err := invalidateControlCommands(tx, "node_id = ?", id); err != nil {
+			return err
+		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodeLicenseBinding{}).Error; err != nil {
 			return WrapInternal("delete node bindings failed", err)
 		}
@@ -429,6 +432,9 @@ func (s *NodeService) UnbindByID(ctx context.Context, cmd UnbindCommand) error {
 		}
 		if err := tx.Model(&binding).Updates(unbindFields()).Error; err != nil {
 			return WrapInternal("update binding failed", err)
+		}
+		if err := invalidateControlCommands(tx, "binding_id = ?", binding.ID); err != nil {
+			return err
 		}
 		if err := decrementLicenseNodeCount(ctx, tx, licenseID); err != nil {
 			return WrapInternal("update license node count failed", err)

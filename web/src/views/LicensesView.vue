@@ -30,7 +30,7 @@ const filters = reactive({
 const createForm = reactive({ product_id: 1, validity_hours: 720, max_nodes: 2, max_concurrent: 1, feature_mask: '', remark: '' });
 const batchForm = reactive({ product_id: 1, validity_hours: 720, max_nodes: 2, max_concurrent: 1, count: 10, feature_mask: '', remark: '' });
 const editForm = reactive({ id: 0, max_nodes: 0, max_concurrent: 0, feature_mask: '', remark: '' });
-const renewForm = reactive({ id: 0, extra_hours: 168 as number | '' });
+const renewForm = reactive({ id: 0, extra_hours: '' as number | '' });
 const renewing = ref(false);
 const confirmDialog = reactive({
   open: false,
@@ -92,6 +92,7 @@ function openLicenseDialog(license: LicenseData) {
   editForm.feature_mask = license.feature_mask || '';
   editForm.remark = license.remark || '';
   renewForm.id = license.id;
+  renewForm.extra_hours = '';
   licenseDialogOpen.value = true;
 }
 
@@ -162,9 +163,26 @@ async function saveLicense() {
   if (ok) closeLicenseDialog();
 }
 
+function shorteningMessage(id: number, hours: number) {
+  const message = `确认将 License #${id} 的有效期缩短 ${-hours} 小时？`;
+  // The editor may have stayed open through a prior renewal. Use the refreshed row.
+  const current = !error.value && licenses.value.find(row => row.id === id);
+  if (!current) return message;
+  if (current.status === 0) {
+    return message + `首次激活时可用时长预计为 ${Math.max(0, current.validity_hours + hours)} 小时。`;
+  }
+  if (current.status !== 1 || !current.expired_at) return message;
+  const now = Date.now();
+  const before = Date.parse(current.expired_at);
+  const after = new Date(before + hours * 3_600_000);
+  if (before <= now || Number.isNaN(after.getTime())) return message;
+  const warning = after.getTime() <= now ? '确认后将立即过期并释放在线席位。' : '';
+  return message + `到期时间预计从 ${formatDate(current.expired_at)} 变为 ${after.toLocaleString()}。${warning}`;
+}
+
 function requestRenewal() {
   const { id, extra_hours: hours } = renewForm;
-  if (renewing.value || confirmDialog.open) return;
+  if (renewing.value || loading.value || confirmDialog.open) return;
   if (!hours || !Number.isSafeInteger(hours)) {
     notifyError('请填写非零整数小时数');
     return;
@@ -179,6 +197,10 @@ function requestRenewal() {
       renewing.value = false;
     }
   };
+  if (hours < 0) {
+    askConfirm('缩短授权有效期', shorteningMessage(id, hours), '确认缩期', submit);
+    return;
+  }
   void run(submit, true);
 }
 
@@ -336,7 +358,7 @@ onUnmounted(() => {
     </div>
 
     <div v-if="licenseDialogOpen" class="modal-backdrop" @click.self="closeLicenseDialog">
-      <form class="modal-panel form-panel" @submit.prevent="saveLicense">
+      <form class="modal-panel form-panel" :inert="confirmDialog.open" @submit.prevent="saveLicense">
         <div class="modal-head">
           <h2>编辑 License #{{ editForm.id }}</h2>
           <button class="icon-button" type="button" title="关闭" @click="closeLicenseDialog"><X :size="16" /></button>
@@ -357,12 +379,12 @@ onUnmounted(() => {
         <div class="section-divider"></div>
         <h2>续期与清理</h2>
         <label>续期小时
-          <input v-model.number="renewForm.extra_hours" type="number" :disabled="renewing"
+          <input v-model.number="renewForm.extra_hours" type="number" placeholder="正数续期，负数缩期" :disabled="renewing"
                  @keydown.enter.prevent="!$event.repeat && requestRenewal()" />
         </label>
         <div class="button-row wrap">
           <button class="primary-button" type="submit"><Save :size="16" /> 保存修改</button>
-          <button class="primary-button" type="button" :disabled="renewing || !renewForm.extra_hours" @click="requestRenewal">续期</button>
+          <button class="primary-button" type="button" :disabled="renewing || loading || !renewForm.extra_hours" @click="requestRenewal">续期</button>
           <button class="danger-button" type="button" @click="confirmCleanLicenseBindings(renewForm.id)">清理绑定</button>
         </div>
       </form>

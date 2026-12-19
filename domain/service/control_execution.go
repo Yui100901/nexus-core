@@ -30,6 +30,7 @@ const (
 	ControlCommandStatusSuccess
 	ControlCommandStatusFailed
 	ControlCommandStatusTimeout
+	ControlCommandStatusInvalidated
 )
 
 func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNodeCapabilityCommand) (*NodeCapabilityData, error) {
@@ -37,13 +38,9 @@ func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNod
 		return nil, err
 	}
 
-	serviceDef, err := s.getEnabledControlService(ctx, strings.TrimSpace(cmd.ServiceIdentifier))
-	if err != nil {
-		return nil, err
-	}
 	id := nodeFromContext(ctx)
-	if err := id.authorize(ctx, cmd.NodeID, serviceDef); err != nil {
-		return nil, err
+	if id.nodeID != cmd.NodeID || id.digest == "" {
+		return nil, ErrForbidden("node identity mismatch")
 	}
 
 	capability := model.NodeServiceCapability{
@@ -56,9 +53,16 @@ func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNod
 		Status:            NodeCapabilityStatusEnabled,
 	}
 
-	err = global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		serviceDef, err := enabledControlService(tx, capability.ServiceIdentifier)
+		if err != nil {
+			return err
+		}
+		if err := validateControlBindingIn(ctx, tx, cmd.NodeID, id.bindingID, id.digest, serviceDef); err != nil {
+			return err
+		}
 		var existing model.NodeServiceCapability
-		err := tx.Where("node_id = ? AND service_identifier = ?", cmd.NodeID, capability.ServiceIdentifier).First(&existing).Error
+		err = tx.Where("node_id = ? AND service_identifier = ?", cmd.NodeID, capability.ServiceIdentifier).First(&existing).Error
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
 			if err := tx.Create(&capability).Error; err != nil {
@@ -175,6 +179,11 @@ func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateCon
 	}
 	if err := s.dispatchControlCommand(ctx, command, capability); err != nil {
 		if pendingReceipt(err) {
+			// A binding may have been removed while the device was running.
+			// Do not ask it to retry a receipt for an invalidated command.
+			if saved, readErr := s.GetControlCommandByID(ctx, command.ID); readErr == nil && saved.Status == ControlCommandStatusInvalidated {
+				return saved, nil
+			}
 			// Return the durable command ID even if the receipt store is unavailable.
 			data := toControlCommandData(command)
 			data.ReceiptPending = true
@@ -260,9 +269,12 @@ func (s *ControlService) CompleteControlCommand(ctx context.Context, cmd Complet
 }
 
 func (s *ControlService) getEnabledControlService(ctx context.Context, identifier string) (*model.ControlService, error) {
+	return enabledControlService(global.DB.WithContext(ctx), identifier)
+}
+
+func enabledControlService(db *gorm.DB, identifier string) (*model.ControlService, error) {
 	var serviceDef model.ControlService
-	err := global.DB.WithContext(ctx).
-		Where("identifier = ? AND status = ?", identifier, ControlServiceStatusEnabled).
+	err := db.Where("identifier = ? AND status = ?", identifier, ControlServiceStatusEnabled).
 		First(&serviceDef).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNotFound("control service not found")
@@ -355,14 +367,7 @@ func (s *ControlService) dispatchControlCommand(ctx context.Context, command *mo
 	}
 	var lastErr error
 	for i := 0; i < attempts; i++ {
-		serviceDef, err := s.getEnabledControlService(ctx, command.ServiceIdentifier)
-		if err != nil {
-			return err
-		}
-		if err := validateControlBinding(ctx, command.NodeID, command.BindingID, "", serviceDef); err != nil {
-			return err
-		}
-		if err := beginControlDispatch(ctx, command, i > 0); err != nil {
+		if err := beginControlDispatch(ctx, command, capability, i > 0); err != nil {
 			return err
 		}
 		switch capability.Protocol {

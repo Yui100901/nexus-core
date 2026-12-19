@@ -340,4 +340,33 @@ func TestMQTTBrokerEndToEnd(t *testing.T) {
 	broker.start(t)
 	subscribe()
 	success(devices[1], "global_check")
+
+	// Scope is reversible. A completed unbind permanently retires only the
+	// affected commands, retaining the original dispatch and audit trail.
+	d := devices[0]
+	one := dispatch(d, "global_check")["id"].(float64)
+	receive(d)
+	two := dispatch(d, "product_check")["id"].(float64)
+	receive(d)
+	heartbeat(d, two, one)
+	path := "/licenses/" + uintString(s.licenseID) + "/service-scope"
+	request(testAdminToken, "PUT", path, scopeSelection("allowlist", "global_check"))
+	heartbeat(d, one)
+	request(testAdminToken, "PUT", path, scopeSelection("none"))
+	heartbeat(d)
+	request(testAdminToken, "PUT", path, scopeSelection("all"))
+	heartbeat(d, two, one)
+	request(d.token, "POST", "/control-commands/"+uintString(uint(one))+"/complete", gin.H{"status": "success"})
+	heartbeat(d, two)
+	binding := gin.H{"node_id": d.id, "license_id": s.licenseID}
+	restore := injectControlAuditFailure(t, "NEW.action='invalidate'")
+	expectStatus(t, s.router, testAdminToken, "DELETE", "/node-bindings", binding, 500)
+	restore()
+	events(two, "created", "sent")
+	heartbeat(d, two)
+	doJSON(t, s.router, "DELETE", "/node-bindings", binding)
+	events(one, "created", "sent", "succeeded")
+	events(two, "created", "sent", "invalidated")
+	other := devices[1]
+	heartbeat(other)
 }
