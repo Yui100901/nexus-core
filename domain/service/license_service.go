@@ -56,13 +56,14 @@ func (s *LicenseService) CreateLicense(ctx context.Context, cmd CreateLicenseCom
 		FeatureMask:   "",
 		Remark:        cmd.Remark,
 	}
-	err := licenseRepo.Create(ctx, global.DB.WithContext(ctx), license)
-	if err != nil {
-		return nil, WrapInternal("create license failed", err)
+	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := licenseRepo.Create(ctx, tx, license); err != nil {
+			return WrapInternal("create license failed", err)
+		}
+		return auditIssuance(ctx, tx, license, false)
+	}); err != nil {
+		return nil, err
 	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "license", license.ID, "create", map[string]interface{}{
-		"product_id": license.ProductID,
-	})
 	return toIssuedLicenseData(license), nil
 }
 
@@ -93,19 +94,33 @@ func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreat
 		})
 	}
 
-	if err := global.DB.WithContext(ctx).Create(&licenses).Error; err != nil {
-		return nil, WrapInternal("batch create licenses failed", err)
+	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&licenses).Error; err != nil {
+			return WrapInternal("batch create licenses failed", err)
+		}
+		for i := range licenses {
+			if err := auditIssuance(ctx, tx, &licenses[i], true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	data := make([]IssuedLicenseData, 0, len(licenses))
 	for i := range licenses {
-		recordAuditLog(ctx, global.DB.WithContext(ctx), "license", licenses[i].ID, "create", map[string]interface{}{
-			"product_id":   licenses[i].ProductID,
-			"batch_create": true,
-		})
 		data = append(data, *toIssuedLicenseData(&licenses[i]))
 	}
 	return data, nil
+}
+
+// Only persist entitlement fields. The raw key and free-form notes stay out of the audit.
+func auditIssuance(ctx context.Context, tx *gorm.DB, row *model.License, batch bool) error {
+	return recordAuditLog(ctx, tx, "license", row.ID, "create", map[string]any{
+		"product_id": row.ProductID, "batch_create": batch, "validity_hours": row.ValidityHours,
+		"max_nodes": row.MaxNodes, "max_concurrent": row.MaxConcurrent, "status": row.Status,
+	})
 }
 
 // RevokeLicense 吊销与审计同事务提交，保留任何已经提交的时长变更。
@@ -270,6 +285,14 @@ func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
 // DeleteLicense 删除许可证
 func (s *LicenseService) DeleteLicense(ctx context.Context, id uint) error {
 	return releaseAfterCommit(ctx, licenseSeats(id), func(tx *gorm.DB) error {
+		var before model.License
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "product_id", "status", "expired_at", "current_node_count").First(&before, id).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound("license not found")
+		}
+		if err != nil {
+			return WrapInternal("get license failed", err)
+		}
 		if err := tx.Where("license_id = ?", id).Delete(&model.NodeLicenseBinding{}).Error; err != nil {
 			return WrapInternal("delete license bindings failed", err)
 		}
@@ -286,8 +309,10 @@ func (s *LicenseService) DeleteLicense(ctx context.Context, id uint) error {
 		if result.RowsAffected == 0 {
 			return ErrNotFound("license not found")
 		}
-		recordAuditLog(ctx, tx, "license", id, "delete", nil)
-		return nil
+		return recordAuditLog(ctx, tx, "license", id, "delete", map[string]any{
+			"product_id": before.ProductID, "previous_status": ToEntityLicense(&before).CalculateStatus(time.Now()),
+			"previous_node_count": before.CurrentNodeCount, "expired_at": before.ExpiredAt,
+		})
 	})
 }
 
@@ -452,7 +477,9 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context) error {
 		}
 
 		for _, id := range ids {
-			recordAuditLog(ctx, tx, "license", id, "clean_invalid", nil)
+			if err := recordAuditLog(ctx, tx, "license", id, "clean_invalid", nil); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

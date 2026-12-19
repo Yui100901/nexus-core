@@ -88,9 +88,10 @@ func recordAuditLog(ctx context.Context, db *gorm.DB, resourceType string, resou
 	payload := datatypes.JSON([]byte("{}"))
 	if data != nil {
 		raw, err := json.Marshal(data)
-		if err == nil && json.Valid(raw) {
-			payload = datatypes.JSON(raw)
+		if err != nil {
+			return WrapInternal("serialize audit data failed", err)
 		}
+		payload = datatypes.JSON(raw)
 	}
 
 	log := model.AuditLog{

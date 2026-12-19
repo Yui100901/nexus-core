@@ -85,9 +85,16 @@ func (h *ControlWebSocketHub) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 		}
 		var command model.ControlCommand
 		err := global.DB.WithContext(r.Context()).
-			Where("id = ? AND node_id = ? AND binding_id = ?", response.CommandID, nodeID, id.bindingID).First(&command).Error
+			Where("id = ? AND node_id = ? AND binding_id = ?", response.CommandID, nodeID, id.bindingID).Limit(1).Find(&command).Error
+		if err == nil && command.ID == 0 {
+			continue
+		}
 		if err == nil {
-			_ = applyControlCommandResponse(r.Context(), &command, response)
+			err = applyControlCommandResponse(r.Context(), &command, response)
+		}
+		if err != nil && ErrorKindOf(err) == ErrorKindInternal {
+			// Reconnect and submit the same receipt by command ID.
+			return nil
 		}
 	}
 }
@@ -113,9 +120,6 @@ func (h *ControlWebSocketHub) Dispatch(ctx context.Context, command *model.Contr
 	responseCh := conn.registerPending(command.ID)
 	defer conn.unregisterPending(command.ID)
 
-	if err := markControlCommandSent(ctx, command); err != nil {
-		return err
-	}
 	if err := conn.write(payload); err != nil {
 		return WrapInternal("send websocket control command failed", err)
 	}
@@ -125,12 +129,13 @@ func (h *ControlWebSocketHub) Dispatch(ctx context.Context, command *model.Contr
 
 	select {
 	case <-ctx.Done():
-		return WrapInternal("wait websocket control response canceled", ctx.Err())
+		return afterDispatch(WrapInternal("wait websocket control response canceled", ctx.Err()))
 	case <-timer.C:
 		message := "websocket control command timeout"
-		return completeControlCommand(ctx, command, ControlCommandStatusTimeout, "timeout", &message, []byte("{}"), nil)
+		now := time.Now()
+		return afterDispatch(saveControlResult(WithAuditOperator(ctx, "system"), command, "timeout", "timeout", ControlCommandStatusTimeout, &message, []byte("{}"), &now))
 	case response := <-responseCh:
-		return applyControlCommandResponse(conn.identity.withContext(ctx), command, response)
+		return afterDispatch(applyControlCommandResponse(conn.identity.withContext(ctx), command, response))
 	}
 }
 
@@ -206,11 +211,7 @@ func applyControlCommandResponse(ctx context.Context, command *model.ControlComm
 		return err
 	}
 	status, event, message := controlStatusFromResponse(response)
-	if err := completeControlCommand(ctx, command, status, event, message, response.Result, nil); err != nil {
-		return err
-	}
-	recordAuditLog(ctx, nil, "control_command", command.ID, "receipt", map[string]interface{}{"node_id": command.NodeID, "status": command.Status})
-	return nil
+	return completeControlCommand(ctx, command, status, event, message, response.Result, nil)
 }
 
 func controlStatusFromResponse(response ControlCommandResponse) (int, string, *string) {

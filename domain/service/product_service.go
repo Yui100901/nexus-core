@@ -33,13 +33,14 @@ func (s *ProductService) CreateProduct(ctx context.Context, cmd CreateProductCom
 		Name:        cmd.Name,
 		Description: cmd.Description,
 	}
-	err := productRepo.Create(ctx, global.DB.WithContext(ctx), pProduct)
-	if err != nil {
+	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := productRepo.Create(ctx, tx, pProduct); err != nil {
+			return err
+		}
+		return recordAuditLog(ctx, tx, "product", pProduct.ID, "create", map[string]any{"status": pProduct.Status})
+	}); err != nil {
 		return nil, err
 	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "product", pProduct.ID, "create", map[string]interface{}{
-		"name": pProduct.Name,
-	})
 	return &ProductData{
 		ID:                    pProduct.ID,
 		Name:                  pProduct.Name,
@@ -170,10 +171,12 @@ func (s *ProductService) UpdateProduct(ctx context.Context, cmd UpdateProductCom
 		if err := tx.Model(&model.Product{}).Where("id = ?", cmd.ID).Updates(updates).Error; err != nil {
 			return WrapInternal("update product failed", err)
 		}
+		audit := map[string]any{"name_changed": cmd.Name != nil, "description_changed": cmd.Description != nil}
 		if cmd.Status != nil {
-			updates["previous_status"] = before.Status
+			audit["previous_status"] = before.Status
+			audit["status"] = *cmd.Status
 		}
-		return recordAuditLog(ctx, tx, "product", cmd.ID, "update", updates)
+		return recordAuditLog(ctx, tx, "product", cmd.ID, "update", audit)
 	}
 	var err error
 	if cmd.Status != nil && entity.ProductStatus(*cmd.Status) != entity.ProductStatusEnabled {
@@ -190,29 +193,39 @@ func (s *ProductService) UpdateProduct(ctx context.Context, cmd UpdateProductCom
 // SetMinSupportedVersion 设置产品的最低支持版本
 // 用于控制产品版本的兼容性要求
 func (s *ProductService) SetMinSupportedVersion(ctx context.Context, cmd UpdateMinVersionCommand) error {
-	versionID, productID := cmd.VersionID, cmd.ProductID
-	version, err := productVersionRepo.GetByID(ctx, global.DB.WithContext(ctx), versionID)
-	if err != nil {
-		return err
+	if cmd.ProductID == 0 || cmd.VersionID == 0 {
+		return ErrBadRequest("product_id and version_id are required")
 	}
-	if version == nil {
-		return ErrNotFound("version not found")
-	}
-	if version.ProductID != productID {
-		return ErrBadRequest("version does not belong to product")
-	}
-	if version.Status != int(entity.VersionStatusAvailable) || version.ReleaseDate == nil {
-		return ErrConflict("min supported version must be available")
-	}
-	if err := global.DB.WithContext(ctx).Model(&model.Product{}).
-		Where("id = ?", productID).
-		Update("min_supported_version_id", versionID).Error; err != nil {
-		return WrapInternal("update min supported version failed", err)
-	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "product", productID, "set_min_version", map[string]interface{}{
-		"version_id": versionID,
+	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var version model.ProductVersion
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&version, cmd.VersionID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound("version not found")
+		}
+		if err != nil {
+			return WrapInternal("get version failed", err)
+		}
+		if version.ProductID != cmd.ProductID {
+			return ErrBadRequest("version does not belong to product")
+		}
+		if version.Status != int(entity.VersionStatusAvailable) || version.ReleaseDate == nil {
+			return ErrConflict("min supported version must be available")
+		}
+		var product model.Product
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, cmd.ProductID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound("product not found")
+		}
+		if err != nil {
+			return WrapInternal("get product failed", err)
+		}
+		if err := tx.Model(&model.Product{}).Where("id = ?", product.ID).Update("min_supported_version_id", cmd.VersionID).Error; err != nil {
+			return WrapInternal("update min supported version failed", err)
+		}
+		return recordAuditLog(ctx, tx, "product", cmd.ProductID, "set_min_version", map[string]any{
+			"previous_version_id": product.MinSupportedVersionID, "version_id": cmd.VersionID,
+		})
 	})
-	return nil
 }
 
 // DeleteProduct 删除产品
@@ -250,8 +263,7 @@ func (s *ProductService) DeleteProduct(ctx context.Context, id uint) error {
 		if err := tx.Delete(&product).Error; err != nil {
 			return WrapInternal("delete product failed", err)
 		}
-		recordAuditLog(ctx, tx, "product", id, "delete", nil)
-		return nil
+		return recordAuditLog(ctx, tx, "product", id, "delete", map[string]any{"previous_status": product.Status})
 	})
 }
 
@@ -299,7 +311,9 @@ func (s *ProductService) CreateProductVersion(ctx context.Context, cmd CreatePro
 		if cmd.Method == ReleaseScheduled && !version.ReleaseDate.After(now) {
 			return publishVersion(ctx, tx, version, *version.ReleaseDate, "release_due_version")
 		}
-		return nil
+		return recordAuditLog(ctx, tx, "product", cmd.ProductID, "create_version", map[string]any{
+			"version_id": version.ID, "release_method": cmd.Method, "release_date": version.ReleaseDate,
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -454,31 +468,33 @@ func (s *ProductService) DeprecateVersion(ctx context.Context, cmd DeprecateVers
 	if cmd.ProductID == 0 || cmd.VersionID == 0 {
 		return ErrBadRequest("product_id and version_id are required")
 	}
-	var product model.Product
-	err := global.DB.WithContext(ctx).Where("id = ?", cmd.ProductID).First(&product).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrNotFound("product not found")
-	}
-	if err != nil {
-		return WrapInternal("get product failed", err)
-	}
-	if product.MinSupportedVersionID != nil && *product.MinSupportedVersionID == cmd.VersionID {
-		return ErrConflict("min supported version cannot be deprecated")
-	}
-
-	result := global.DB.WithContext(ctx).Model(&model.ProductVersion{}).
-		Where("id = ? AND product_id = ?", cmd.VersionID, cmd.ProductID).
-		Update("status", entity.VersionStatusDeprecated)
-	if result.Error != nil {
-		return WrapInternal("deprecate version failed", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return ErrNotFound("version not found")
-	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "product", cmd.ProductID, "deprecate_version", map[string]interface{}{
-		"version_id": cmd.VersionID,
+	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var version model.ProductVersion
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND product_id = ?", cmd.VersionID, cmd.ProductID).First(&version).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound("version not found")
+		}
+		if err != nil {
+			return WrapInternal("get version failed", err)
+		}
+		var product model.Product
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, cmd.ProductID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound("product not found")
+		}
+		if err != nil {
+			return WrapInternal("get product failed", err)
+		}
+		if product.MinSupportedVersionID != nil && *product.MinSupportedVersionID == cmd.VersionID {
+			return ErrConflict("min supported version cannot be deprecated")
+		}
+		if err := tx.Model(&model.ProductVersion{}).Where("id = ?", version.ID).Update("status", entity.VersionStatusDeprecated).Error; err != nil {
+			return WrapInternal("deprecate version failed", err)
+		}
+		return recordAuditLog(ctx, tx, "product", cmd.ProductID, "deprecate_version", map[string]any{
+			"version_id": cmd.VersionID, "previous_status": version.Status, "status": entity.VersionStatusDeprecated,
+		})
 	})
-	return nil
 }
 
 func (s *ProductService) DeleteProductVersion(ctx context.Context, cmd DeleteProductVersionCommand) error {
@@ -511,10 +527,9 @@ func (s *ProductService) DeleteProductVersion(ctx context.Context, cmd DeletePro
 		if err := tx.Delete(&version).Error; err != nil {
 			return WrapInternal("delete product version failed", err)
 		}
-		recordAuditLog(ctx, tx, "product", cmd.ProductID, "delete_version", map[string]interface{}{
-			"version_id": cmd.VersionID,
+		return recordAuditLog(ctx, tx, "product", cmd.ProductID, "delete_version", map[string]any{
+			"version_id": cmd.VersionID, "previous_status": version.Status,
 		})
-		return nil
 	})
 }
 

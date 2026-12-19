@@ -40,7 +40,7 @@ func dispatchMQTTControlCommand(ctx context.Context, command *model.ControlComma
 	if err := DefaultMQTTPublisher.Publish(ctx, strings.TrimSpace(*capability.Endpoint), payload); err != nil {
 		return err
 	}
-	return markControlCommandSent(ctx, command)
+	return nil
 }
 
 func (PahoMQTTPublisher) Publish(ctx context.Context, topic string, payload []byte) error {

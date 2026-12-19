@@ -41,14 +41,17 @@ func (s *ControlService) CreateControlService(ctx context.Context, cmd CreateCon
 		Status:       ControlServiceStatusEnabled,
 	}
 
-	if err := global.DB.WithContext(ctx).Create(control).Error; err != nil {
-		if isUniqueConstraintError(err) {
-			return nil, ErrConflict("control service identifier already exists")
+	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(control).Error; err != nil {
+			if isUniqueConstraintError(err) {
+				return ErrConflict("control service identifier already exists")
+			}
+			return WrapInternal("create control service failed", err)
 		}
-		return nil, WrapInternal("create control service failed", err)
+		return auditControlService(ctx, tx, control, "create")
+	}); err != nil {
+		return nil, err
 	}
-
-	recordAuditLog(ctx, nil, "control_service", control.ID, "create", map[string]interface{}{"identifier": control.Identifier})
 	return toControlServiceData(control), nil
 }
 
@@ -96,15 +99,6 @@ func (s *ControlService) UpdateControlService(ctx context.Context, cmd UpdateCon
 		return nil, ErrBadRequest("id is required")
 	}
 
-	var existing model.ControlService
-	err := global.DB.WithContext(ctx).Where("id = ?", cmd.ID).First(&existing).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrNotFound("control service not found")
-	}
-	if err != nil {
-		return nil, WrapInternal("get control service failed", err)
-	}
-
 	updates := map[string]interface{}{}
 	if cmd.ProductID != nil {
 		product, err := productRepo.GetByID(ctx, global.DB.WithContext(ctx), *cmd.ProductID)
@@ -149,11 +143,7 @@ func (s *ControlService) UpdateControlService(ctx context.Context, cmd UpdateCon
 		return nil, ErrBadRequest("no control service fields to update")
 	}
 
-	if err := global.DB.WithContext(ctx).Model(&existing).Updates(updates).Error; err != nil {
-		return nil, WrapInternal("update control service failed", err)
-	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "control_service", existing.ID, "update", updates)
-	return s.GetControlServiceByID(ctx, existing.ID)
+	return s.changeControlService(ctx, cmd.ID, "update", updates)
 }
 
 func (s *ControlService) UpdateControlServiceStatus(ctx context.Context, cmd UpdateControlServiceStatusCommand) (*ControlServiceData, error) {
@@ -164,19 +154,33 @@ func (s *ControlService) UpdateControlServiceStatus(ctx context.Context, cmd Upd
 		return nil, ErrBadRequest("invalid status")
 	}
 
-	result := global.DB.WithContext(ctx).Model(&model.ControlService{}).
-		Where("id = ?", cmd.ID).
-		Update("status", cmd.Status)
-	if result.Error != nil {
-		return nil, WrapInternal("update control service status failed", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return nil, ErrNotFound("control service not found")
-	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "control_service", cmd.ID, "status_update", map[string]interface{}{
-		"status": cmd.Status,
+	return s.changeControlService(ctx, cmd.ID, "status_update", map[string]any{"status": cmd.Status})
+}
+
+func auditControlService(ctx context.Context, tx *gorm.DB, row *model.ControlService, action string) error {
+	return recordAuditLog(ctx, tx, "control_service", row.ID, action, map[string]any{
+		"identifier": row.Identifier, "product_id": row.ProductID, "status": row.Status,
 	})
-	return s.GetControlServiceByID(ctx, cmd.ID)
+}
+
+func (s *ControlService) changeControlService(ctx context.Context, id uint, action string, updates map[string]any) (*ControlServiceData, error) {
+	var row model.ControlService
+	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.ControlService{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return WrapInternal("update control service failed", err)
+		}
+		if err := tx.First(&row, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound("control service not found")
+			}
+			return WrapInternal("get control service failed", err)
+		}
+		return auditControlService(ctx, tx, &row, action)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toControlServiceData(&row), nil
 }
 
 func (s *ControlService) DeleteControlService(ctx context.Context, id uint) error {
@@ -184,42 +188,45 @@ func (s *ControlService) DeleteControlService(ctx context.Context, id uint) erro
 		return ErrBadRequest("id is required")
 	}
 
-	var serviceDef model.ControlService
-	err := global.DB.WithContext(ctx).Where("id = ?", id).First(&serviceDef).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrNotFound("control service not found")
-	}
-	if err != nil {
-		return WrapInternal("get control service failed", err)
-	}
+	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var serviceDef model.ControlService
+		err := tx.Where("id = ?", id).First(&serviceDef).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound("control service not found")
+		}
+		if err != nil {
+			return WrapInternal("get control service failed", err)
+		}
 
-	var capabilityCount int64
-	if err := global.DB.WithContext(ctx).Model(&model.NodeServiceCapability{}).
-		Where("service_identifier = ?", serviceDef.Identifier).
-		Count(&capabilityCount).Error; err != nil {
-		return WrapInternal("count node capabilities failed", err)
-	}
-	if capabilityCount > 0 {
-		return ErrConflict("control service has node capabilities")
-	}
+		var capabilityCount int64
+		if err := tx.Model(&model.NodeServiceCapability{}).
+			Where("service_identifier = ?", serviceDef.Identifier).
+			Count(&capabilityCount).Error; err != nil {
+			return WrapInternal("count node capabilities failed", err)
+		}
+		if capabilityCount > 0 {
+			return ErrConflict("control service has node capabilities")
+		}
 
-	var commandCount int64
-	if err := global.DB.WithContext(ctx).Model(&model.ControlCommand{}).
-		Where("service_identifier = ?", serviceDef.Identifier).
-		Count(&commandCount).Error; err != nil {
-		return WrapInternal("count control commands failed", err)
-	}
-	if commandCount > 0 {
-		return ErrConflict("control service has control commands")
-	}
+		var commandCount int64
+		if err := tx.Model(&model.ControlCommand{}).
+			Where("service_identifier = ?", serviceDef.Identifier).
+			Count(&commandCount).Error; err != nil {
+			return WrapInternal("count control commands failed", err)
+		}
+		if commandCount > 0 {
+			return ErrConflict("control service has control commands")
+		}
 
-	if err := global.DB.WithContext(ctx).Delete(&serviceDef).Error; err != nil {
-		return WrapInternal("delete control service failed", err)
-	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "control_service", id, "delete", map[string]interface{}{
-		"identifier": serviceDef.Identifier,
+		result := tx.Delete(&serviceDef)
+		if result.Error != nil {
+			return WrapInternal("delete control service failed", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return ErrNotFound("control service not found")
+		}
+		return auditControlService(ctx, tx, &serviceDef, "delete")
 	})
-	return nil
 }
 
 func validateCreateControlServiceCommand(ctx context.Context, cmd CreateControlServiceCommand) error {

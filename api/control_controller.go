@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"nexus-core/api/dto"
 	"nexus-core/domain/service"
 
@@ -288,6 +289,10 @@ func (c *ControlController) CreateControlCommand(ctx *gin.Context) {
 	})
 	if err != nil {
 		HandleError(ctx, err)
+		return
+	}
+	if data.ReceiptPending {
+		JSON(ctx, http.StatusAccepted, http.StatusAccepted, "receipt pending, retry receipt by command ID only", data)
 		return
 	}
 	Success(ctx, data)

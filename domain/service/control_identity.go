@@ -162,7 +162,7 @@ func authorizeControlResponse(ctx context.Context, command *model.ControlCommand
 	if err := id.authorize(ctx, command.NodeID, serviceDef); err != nil {
 		return err
 	}
-	if command.Status != ControlCommandStatusSent && command.Status != ControlCommandStatusRunning {
+	if command.Status == ControlCommandStatusPending {
 		return ErrConflict("control command no longer accepts receipts")
 	}
 	return nil

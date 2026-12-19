@@ -85,14 +85,20 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 		return nil, ErrBadRequest("no node fields to update")
 	}
 
-	result := global.DB.WithContext(ctx).Model(&model.Node{}).Where("id = ?", cmd.ID).Updates(updates)
-	if result.Error != nil {
-		return nil, WrapInternal("update node failed", result.Error)
+	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.Node{}).Where("id = ?", cmd.ID).Updates(updates)
+		if result.Error != nil {
+			return WrapInternal("update node failed", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return ErrNotFound("node not found")
+		}
+		return recordAuditLog(ctx, tx, "node", cmd.ID, "update", map[string]any{
+			"device_code_changed": cmd.DeviceCode != nil, "metadata_changed": cmd.Metadata != nil,
+		})
+	}); err != nil {
+		return nil, err
 	}
-	if result.RowsAffected == 0 {
-		return nil, ErrNotFound("node not found")
-	}
-	recordAuditLog(ctx, global.DB.WithContext(ctx), "node", cmd.ID, "update", updates)
 	return s.GetNodeDataByID(ctx, cmd.ID)
 }
 
@@ -260,7 +266,15 @@ func transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusComman
 	default:
 		return ErrBadRequest("unknown node status action")
 	}
-	query := tx.WithContext(ctx).Model(&model.Node{}).Where("id = ? AND status IN ?", cmd.NodeID, from)
+	var before model.Node
+	err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").First(&before, cmd.NodeID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrNotFound("node not found")
+	}
+	if err != nil {
+		return WrapInternal("get node status failed", err)
+	}
+	query := tx.WithContext(ctx).Model(&model.Node{}).Where("id = ? AND status = ? AND status IN ?", cmd.NodeID, before.Status, from)
 	if action != "unban" {
 		query = query.Where("banned_at IS NULL")
 	}
@@ -269,22 +283,12 @@ func transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusComman
 		return WrapInternal("update node status failed", result.Error)
 	}
 	if result.RowsAffected == 0 {
-		var count int64
-		if err := tx.WithContext(ctx).Model(&model.Node{}).Where("id = ?", cmd.NodeID).Count(&count).Error; err != nil {
-			return WrapInternal("check node existence failed", err)
-		}
-		if count == 0 {
-			return ErrNotFound("node not found")
-		}
 		return ErrConflict("node status does not allow this operation")
 	}
 
-	data := map[string]interface{}{"status": updates["status"]}
-	if reason != nil {
-		data["reason"] = *reason
-	}
-	recordAuditLog(ctx, tx, "node", cmd.NodeID, action, data)
-	return nil
+	return recordAuditLog(ctx, tx, "node", cmd.NodeID, action, map[string]any{
+		"previous_status": before.Status, "status": updates["status"], "reason": reason,
+	})
 }
 
 func (s *NodeService) AddBinding(ctx context.Context, cmd AddBindingCommand) error {
