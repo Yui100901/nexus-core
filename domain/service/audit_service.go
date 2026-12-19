@@ -68,6 +68,19 @@ func (s *AuditService) ListAuditLogs(ctx context.Context, cmd ListAuditLogsComma
 	return data, nil
 }
 
+type auditOperatorKey struct{}
+
+func WithAuditOperator(ctx context.Context, operator string) context.Context {
+	return context.WithValue(ctx, auditOperatorKey{}, operator)
+}
+
+func auditOperator(ctx context.Context) string {
+	if operator, ok := ctx.Value(auditOperatorKey{}).(string); ok && operator != "" {
+		return operator
+	}
+	return "system"
+}
+
 func recordAuditLog(ctx context.Context, db *gorm.DB, resourceType string, resourceID uint, action string, data interface{}) error {
 	if db == nil {
 		db = global.DB
@@ -84,7 +97,7 @@ func recordAuditLog(ctx context.Context, db *gorm.DB, resourceType string, resou
 		ResourceType: resourceType,
 		ResourceID:   resourceID,
 		Action:       action,
-		Operator:     "system",
+		Operator:     auditOperator(ctx),
 		Data:         payload,
 	}
 	if err := db.WithContext(ctx).Create(&log).Error; err != nil {

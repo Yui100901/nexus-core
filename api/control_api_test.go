@@ -18,8 +18,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const testAdminToken = "test-admin-token"
+
 func setupControlAPITest(t *testing.T) context.Context {
 	t.Helper()
+	t.Setenv("NEXUS_ADMIN_TOKEN", testAdminToken)
+	t.Setenv("NEXUS_CONTROL_ENABLED", "true")
 	oldDB := global.DB
 	oldStat := monitor.GlobalStat
 	oldMonitor := monitor.GlobalMonitor
@@ -50,7 +54,7 @@ func setupControlAPITest(t *testing.T) context.Context {
 func TestControlAPIHTTPFlow(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx := setupControlAPITest(t)
-	nodeID, productID := seedControlAPITarget(t, ctx)
+	nodeID, productID, nodeToken := seedControlAPITarget(t, ctx)
 
 	router := NewServer()
 	NewControlController().RegisterRoutes(router)
@@ -79,7 +83,7 @@ func TestControlAPIHTTPFlow(t *testing.T) {
 		t.Fatalf("create control service code = %d body = %#v", control.Code, control)
 	}
 
-	capability := doJSON(t, router, http.MethodPost, "/node-capabilities", map[string]interface{}{
+	capability := doJSONWithToken(t, router, nodeToken, http.MethodPost, "/node-capabilities", map[string]interface{}{
 		"node_id":            nodeID,
 		"service_identifier": "restart_process",
 		"protocol":           "http",
@@ -128,7 +132,7 @@ func TestControlAPIHTTPFlow(t *testing.T) {
 func TestControlAPIManageAndCompleteCommand(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx := setupControlAPITest(t)
-	nodeID, productID := seedControlAPITarget(t, ctx)
+	nodeID, productID, nodeToken := seedControlAPITarget(t, ctx)
 
 	router := NewServer()
 	NewControlController().RegisterRoutes(router)
@@ -177,7 +181,7 @@ func TestControlAPIManageAndCompleteCommand(t *testing.T) {
 		t.Fatalf("enable control service code = %d body = %#v", enabled.Code, enabled)
 	}
 
-	capability := doJSON(t, router, http.MethodPost, "/node-capabilities", map[string]interface{}{
+	capability := doJSONWithToken(t, router, nodeToken, http.MethodPost, "/node-capabilities", map[string]interface{}{
 		"node_id":            nodeID,
 		"service_identifier": "restart_process",
 		"protocol":           "mqtt",
@@ -207,7 +211,7 @@ func TestControlAPIManageAndCompleteCommand(t *testing.T) {
 		t.Fatalf("mqtt topic mismatch: %s", fakePublisher.topic)
 	}
 
-	completed := doJSON(t, router, http.MethodPost, "/control-commands/"+uintString(commandID)+"/complete", map[string]interface{}{
+	completed := doJSONWithToken(t, router, nodeToken, http.MethodPost, "/control-commands/"+uintString(commandID)+"/complete", map[string]interface{}{
 		"status": "success",
 		"result": map[string]interface{}{"applied": true},
 	})
@@ -238,7 +242,7 @@ func TestControlAPIManageAndCompleteCommand(t *testing.T) {
 	}
 }
 
-func seedControlAPITarget(t *testing.T, ctx context.Context) (uint, uint) {
+func seedControlAPITarget(t *testing.T, ctx context.Context) (uint, uint, string) {
 	t.Helper()
 
 	productService := service.NewProductService()
@@ -277,10 +281,15 @@ func seedControlAPITarget(t *testing.T, ctx context.Context) (uint, uint) {
 	if _, err := accessService.Heartbeat(ctx, "control-api-node", product.ID, "1.0.0", license.LicenseKey); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
-	return register.NodeID, product.ID
+	return register.NodeID, product.ID, register.NodeToken
 }
 
 func doJSON(t *testing.T, router http.Handler, method string, path string, payload interface{}) CommonResponse {
+	t.Helper()
+	return doJSONWithToken(t, router, testAdminToken, method, path, payload)
+}
+
+func doJSONWithToken(t *testing.T, router http.Handler, token string, method string, path string, payload interface{}) CommonResponse {
 	t.Helper()
 
 	var body []byte
@@ -292,6 +301,9 @@ func doJSON(t *testing.T, router http.Handler, method string, path string, paylo
 		}
 	}
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

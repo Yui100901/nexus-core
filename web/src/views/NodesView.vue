@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { Ban, Edit3, Link2, Play, Plus, PowerOff, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, X } from 'lucide-vue-next';
-import { api } from '../api/client';
+import { api, controlEnabled } from '../api/client';
 import type { ControlCommandData, NodeCapabilityData, NodeData } from '../api/types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import JsonEditor from '../components/JsonEditor.vue';
@@ -87,7 +87,7 @@ async function loadNodeServiceCounts() {
   for (const key of Object.keys(nodeServiceCounts)) {
     delete nodeServiceCounts[Number(key)];
   }
-  if (!nodeIDs.size) return;
+  if (!nodeIDs.size || !controlEnabled.value) return;
   try {
     const capabilities = await api.listNodeCapabilities({ page: 1, page_size: 500 });
     for (const capability of capabilities) {
@@ -184,7 +184,7 @@ function fillNodeForms(node: NodeData) {
 function openNodeDialog(node: NodeData) {
   fillNodeForms(node);
   nodeDialogOpen.value = true;
-  void loadNodeCapabilities();
+  if (controlEnabled.value) void loadNodeCapabilities();
 }
 
 function closeNodeDialog() {
@@ -329,7 +329,7 @@ onMounted(loadNodes);
             <td>{{ node.id }}</td>
             <td>{{ node.device_code }}</td>
             <td><StatusBadge :label="nodeStatusLabel(node.status)" :tone="statusTone(node.status, 'node')" /></td>
-            <td>{{ nodeServiceCounts[node.id] || 0 }}</td>
+            <td>{{ controlEnabled ? nodeServiceCounts[node.id] || 0 : '未启用' }}</td>
             <td><code>{{ node.metadata || '{}' }}</code></td>
             <td>
               <div class="button-row wrap">
@@ -374,55 +374,57 @@ onMounted(loadNodes);
           <button class="danger-button" type="button" @click="confirmCleanUnboundNodes">清理无绑定节点</button>
         </div>
 
-        <div class="section-divider"></div>
-        <div class="panel-head compact-head">
-          <h2>可用服务</h2>
-          <button class="icon-button" type="button" title="刷新可用服务" @click="loadNodeCapabilities()">
-            <RefreshCw :size="16" />
-          </button>
-        </div>
+        <template v-if="controlEnabled">
+          <div class="section-divider"></div>
+          <div class="panel-head compact-head">
+            <h2>可用服务</h2>
+            <button class="icon-button" type="button" title="刷新可用服务" @click="loadNodeCapabilities()">
+              <RefreshCw :size="16" />
+            </button>
+          </div>
 
-        <div v-if="serviceLoading" class="empty-cell">服务加载中</div>
-        <div v-else-if="!nodeCapabilities.length" class="empty-cell">该节点暂无可用服务</div>
-        <div v-else class="service-list">
-          <section v-for="capability in nodeCapabilities" :key="capability.id" class="service-card">
-            <div class="service-card__head">
-              <div>
-                <strong>{{ capability.service_identifier }}</strong>
-                <span>{{ capability.protocol }}{{ capability.endpoint ? ` · ${capability.endpoint}` : '' }}</span>
+          <div v-if="serviceLoading" class="empty-cell">服务加载中</div>
+          <div v-else-if="!nodeCapabilities.length" class="empty-cell">该节点暂无可用服务</div>
+          <div v-else class="service-list">
+            <section v-for="capability in nodeCapabilities" :key="capability.id" class="service-card">
+              <div class="service-card__head">
+                <div>
+                  <strong>{{ capability.service_identifier }}</strong>
+                  <span>{{ capability.protocol }}{{ capability.endpoint ? ` · ${capability.endpoint}` : '' }}</span>
+                </div>
+                <StatusBadge :label="enabledStatusLabel(capability.status)" :tone="statusTone(capability.status, 'enabled')" />
               </div>
-              <StatusBadge :label="enabledStatusLabel(capability.status)" :tone="statusTone(capability.status, 'enabled')" />
-            </div>
 
-            <div class="grid two compact">
-              <JsonEditor v-model="commandPayloads[capability.id]" :rows="8" />
-              <div class="service-card__result">
-                <strong>能力 Schema</strong>
-                <pre>{{ prettyJson(capability.schema) }}</pre>
-                <template v-if="commandResults[capability.id]">
-                  <div class="section-divider"></div>
-                  <div class="button-row wrap">
-                    <StatusBadge
-                      :label="controlCommandStatusLabel(commandResults[capability.id]!.status)"
-                      :tone="statusTone(commandResults[capability.id]!.status, 'command')"
-                    />
-                    <span>指令 #{{ commandResults[capability.id]!.id }}</span>
-                  </div>
-                  <pre>{{ prettyJson(commandResults[capability.id]) }}</pre>
-                </template>
+              <div class="grid two compact">
+                <JsonEditor v-model="commandPayloads[capability.id]" :rows="8" />
+                <div class="service-card__result">
+                  <strong>能力 Schema</strong>
+                  <pre>{{ prettyJson(capability.schema) }}</pre>
+                  <template v-if="commandResults[capability.id]">
+                    <div class="section-divider"></div>
+                    <div class="button-row wrap">
+                      <StatusBadge
+                        :label="controlCommandStatusLabel(commandResults[capability.id]!.status)"
+                        :tone="statusTone(commandResults[capability.id]!.status, 'command')"
+                      />
+                      <span>指令 #{{ commandResults[capability.id]!.id }}</span>
+                    </div>
+                    <pre>{{ prettyJson(commandResults[capability.id]) }}</pre>
+                  </template>
+                </div>
               </div>
-            </div>
 
-            <div class="button-row wrap">
-              <button class="primary-button" type="button" :disabled="capability.status !== 1 || pendingCommands.has(capability.id)" @click="runCapability(capability)">
-                <Play :size="16" /> 调用服务
-              </button>
-              <button class="secondary-button" type="button" :disabled="!commandResults[capability.id] || pendingCommands.has(capability.id)" @click="runCapability(capability, true)">
-                <RefreshCw :size="16" /> 刷新结果
-              </button>
-            </div>
-          </section>
-        </div>
+              <div class="button-row wrap">
+                <button class="primary-button" type="button" :disabled="capability.status !== 1 || pendingCommands.has(capability.id)" @click="runCapability(capability)">
+                  <Play :size="16" /> 调用服务
+                </button>
+                <button class="secondary-button" type="button" :disabled="!commandResults[capability.id] || pendingCommands.has(capability.id)" @click="runCapability(capability, true)">
+                  <RefreshCw :size="16" /> 刷新结果
+                </button>
+              </div>
+            </section>
+          </div>
+        </template>
       </form>
     </div>
 

@@ -304,6 +304,20 @@ db_path: ./data/nexus-core.db
 
 ### 启动服务
 
+管理接口从环境变量 `NEXUS_ADMIN_TOKEN` 读取管理员令牌。未配置时拒绝管理请求。管理台与服务端使用相同的 API 地址和管理员令牌。请使用独立随机值，通过密钥管理工具注入，不要写入配置文件、源码或客户端发行包。
+
+在 Bash 中可使用下面的命令启动本地实例。仅在隔离测试环境或确需节点控制时设置 `NEXUS_CONTROL_ENABLED=true`。默认关闭远程控制。跨主机部署请在受信任的 HTTPS 入口后提供服务。
+
+```bash
+read -rs -p 'Admin token: ' NEXUS_ADMIN_TOKEN
+export NEXUS_ADMIN_TOKEN
+# 可选，协议与 Shell 示例需要开启
+# export NEXUS_CONTROL_ENABLED=true
+```
+
+运行以下示例的另一个终端也要设置相同的 `NEXUS_ADMIN_TOKEN`，因为演示程序会代为创建产品和授权。实际分发的客户端只需要自身的 License 和设备信息。节点凭据的保存与更新见 [认证说明](docs/auth.md)。协议转换和 Shell 示例还需要服务端开启远程控制。
+
+升级前请停止旧进程写入，备份数据库，同步部署管理台与服务端。启动时会自动迁移表结构。请先阅读 [Key 发放与查询迁移](docs/license-key-handling.md)、[续期重试规则](docs/license-renewal.md) 和 [单进程在线席位](docs/seats.md)。
 
 ```bash
 go run .
@@ -315,7 +329,7 @@ go run .
 8080
 ```
 
-Swagger 地址：
+Swagger 文档地址（管理访问请携带管理员 Bearer 令牌）
 
 ```text
 http://localhost:8080/swagger/index.html
@@ -430,7 +444,7 @@ go run ./cmd/shell-demo-product \
 powershell -ExecutionPolicy Bypass -File .\scripts\release-validate.ps1 -Port 18081
 ```
 
-该脚本会使用临时 SQLite 数据库和临时服务端口，依次执行全量测试、Race 检测、服务端与 Demo 构建、Swagger UI 冒烟、简易 Demo 端到端、协议转换 Demo 端到端、定时发布跨进程重启恢复、SQLite 同库重启演练，并在结束后恢复 `config-dev.yml`。
+该脚本会使用临时 SQLite 数据库和临时服务端口，依次执行全量测试、Race 检测、服务端与 Demo 构建、Swagger UI 冒烟、简易 Demo 端到端、协议转换 Demo 端到端、定时发布跨进程重启恢复、SQLite 同库重启演练，临时配置在独立目录中生成，原配置保持不变。
 
 如需在具备真实 MQTT broker 的环境做配置冒烟，可传入：
 

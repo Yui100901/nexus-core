@@ -48,6 +48,7 @@ func (s *ControlService) CreateControlService(ctx context.Context, cmd CreateCon
 		return nil, WrapInternal("create control service failed", err)
 	}
 
+	recordAuditLog(ctx, nil, "control_service", control.ID, "create", map[string]interface{}{"identifier": control.Identifier})
 	return toControlServiceData(control), nil
 }
 

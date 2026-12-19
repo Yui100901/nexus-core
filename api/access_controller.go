@@ -58,6 +58,7 @@ func (c *AccessController) Register(ctx *gin.Context) {
 	}
 
 	res, err := c.as.Register(ctx.Request.Context(), service.AccessCommand{
+		NodeToken:   bearerToken(ctx),
 		DeviceCode:  cmd.DeviceCode,
 		LicenseKey:  cmd.LicenseKey,
 		ProductID:   cmd.ProductID,

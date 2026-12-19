@@ -169,3 +169,26 @@ func TestLicenseKeysOnlyReturnedAtIssuance(t *testing.T) {
 	}
 	assertRedacted(logs)
 }
+
+func TestLicenseKeyAbsentFromRecoveryAndApplicationLogs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupControlAPITest(t)
+	readLogs := captureLicenseLogs(t)
+	const secret = "12345678123456781234567812345678"
+	r := NewServer()
+	r.GET("/license-keys/:key", func(c *gin.Context) {
+		c.Request.Header.Set("X-Trace-ID", secret)
+		c.Request.Header.Set("X-Request-ID", secret)
+		global.GetLogger(c).Print("lookup interrupted")
+		panic(secret)
+	})
+	// Recovery deliberately returns an empty 500 response.
+	status, _, _ := doJSONRaw(r, http.MethodGet, "/license-keys/"+secret+"?key="+secret, nil)
+	logs := readLogs()
+	if status != http.StatusInternalServerError || !bytes.Contains(logs, []byte("lookup interrupted")) {
+		t.Fatalf("missing diagnostic log or recovery, status %d", status)
+	}
+	if bytes.Contains(logs, []byte(secret)) {
+		t.Fatal("application or recovery log leaked a credential")
+	}
+}

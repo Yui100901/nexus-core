@@ -21,6 +21,7 @@ import (
 
 func setupControlFlowTest(t *testing.T) context.Context {
 	t.Helper()
+	t.Setenv("NEXUS_CONTROL_ENABLED", "true")
 	oldDB := global.DB
 	oldStat := monitor.GlobalStat
 	oldMonitor := monitor.GlobalMonitor
@@ -85,6 +86,10 @@ func TestControlFlowHTTPDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	nodeCtx, err := AuthenticateNode(ctx, register.NodeToken)
+	if err != nil {
+		t.Fatalf("node auth: %v", err)
+	}
 	if _, err := accessService.Heartbeat(ctx, "control-node", product.ID, "1.0.0", license.LicenseKey); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -113,7 +118,7 @@ func TestControlFlowHTTPDispatch(t *testing.T) {
 	}))
 	defer nodeServer.Close()
 
-	_, err = controlService.ReportNodeCapability(ctx, ReportNodeCapabilityCommand{
+	_, err = controlService.ReportNodeCapability(nodeCtx, ReportNodeCapabilityCommand{
 		NodeID:            register.NodeID,
 		ServiceIdentifier: "restart_process",
 		Protocol:          "http",
@@ -158,7 +163,7 @@ func TestControlFlowHTTPDispatch(t *testing.T) {
 
 func TestControlFlowMQTTDispatch(t *testing.T) {
 	ctx := setupControlFlowTest(t)
-	_, nodeID := prepareControlFlowTarget(t, ctx)
+	_, nodeID, nodeCtx := prepareControlFlowTarget(t, ctx)
 
 	fakePublisher := &fakeMQTTPublisher{}
 	oldPublisher := DefaultMQTTPublisher
@@ -167,7 +172,7 @@ func TestControlFlowMQTTDispatch(t *testing.T) {
 
 	controlService := NewControlService()
 	topic := "nodes/control-node/restart"
-	_, err := controlService.ReportNodeCapability(ctx, ReportNodeCapabilityCommand{
+	_, err := controlService.ReportNodeCapability(nodeCtx, ReportNodeCapabilityCommand{
 		NodeID:            nodeID,
 		ServiceIdentifier: "restart_process",
 		Protocol:          "mqtt",
@@ -215,7 +220,7 @@ func TestControlFlowMQTTDispatch(t *testing.T) {
 
 func TestControlFlowWebSocketDispatch(t *testing.T) {
 	ctx := setupControlFlowTest(t)
-	_, nodeID := prepareControlFlowTarget(t, ctx)
+	_, nodeID, nodeCtx := prepareControlFlowTarget(t, ctx)
 
 	hub := NewControlWebSocketHub()
 	oldHub := DefaultControlWebSocketHub
@@ -223,7 +228,7 @@ func TestControlFlowWebSocketDispatch(t *testing.T) {
 	t.Cleanup(func() { DefaultControlWebSocketHub = oldHub })
 
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := hub.ServeHTTP(w, r, nodeID); err != nil {
+		if err := hub.ServeHTTP(w, r.WithContext(nodeCtx), nodeID); err != nil {
 			t.Logf("serve websocket: %v", err)
 		}
 	}))
@@ -251,7 +256,7 @@ func TestControlFlowWebSocketDispatch(t *testing.T) {
 	}()
 
 	controlService := NewControlService()
-	_, err = controlService.ReportNodeCapability(ctx, ReportNodeCapabilityCommand{
+	_, err = controlService.ReportNodeCapability(nodeCtx, ReportNodeCapabilityCommand{
 		NodeID:            nodeID,
 		ServiceIdentifier: "restart_process",
 		Protocol:          "websocket",
@@ -283,7 +288,7 @@ func TestControlFlowWebSocketDispatch(t *testing.T) {
 
 func TestControlServiceManagementLifecycle(t *testing.T) {
 	ctx := setupControlFlowTest(t)
-	productID, nodeID := prepareControlFlowTarget(t, ctx)
+	productID, nodeID, nodeCtx := prepareControlFlowTarget(t, ctx)
 	controlService := NewControlService()
 
 	services, err := controlService.ListControlServices(ctx, &productID)
@@ -323,7 +328,7 @@ func TestControlServiceManagementLifecycle(t *testing.T) {
 	}
 
 	topic := "nodes/control-node/service-management"
-	_, err = controlService.ReportNodeCapability(ctx, ReportNodeCapabilityCommand{
+	_, err = controlService.ReportNodeCapability(nodeCtx, ReportNodeCapabilityCommand{
 		NodeID:            nodeID,
 		ServiceIdentifier: "restart_process",
 		Protocol:          "mqtt",
@@ -339,7 +344,7 @@ func TestControlServiceManagementLifecycle(t *testing.T) {
 		t.Fatalf("enable control service: %v", err)
 	}
 
-	if _, err := controlService.ReportNodeCapability(ctx, ReportNodeCapabilityCommand{
+	if _, err := controlService.ReportNodeCapability(nodeCtx, ReportNodeCapabilityCommand{
 		NodeID:            nodeID,
 		ServiceIdentifier: "restart_process",
 		Protocol:          "mqtt",
@@ -437,6 +442,10 @@ func TestControlCommandRequiresOnlineNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	nodeCtx, err := AuthenticateNode(ctx, register.NodeToken)
+	if err != nil {
+		t.Fatalf("node auth: %v", err)
+	}
 
 	_, err = controlService.CreateControlService(ctx, CreateControlServiceCommand{
 		ProductID:   &product.ID,
@@ -448,7 +457,7 @@ func TestControlCommandRequiresOnlineNode(t *testing.T) {
 		t.Fatalf("create control service: %v", err)
 	}
 	topic := "nodes/offline-control-node/restart"
-	if _, err := controlService.ReportNodeCapability(ctx, ReportNodeCapabilityCommand{
+	if _, err := controlService.ReportNodeCapability(nodeCtx, ReportNodeCapabilityCommand{
 		NodeID:            register.NodeID,
 		ServiceIdentifier: "restart_process",
 		Protocol:          "mqtt",
@@ -468,12 +477,22 @@ func TestControlCommandRequiresOnlineNode(t *testing.T) {
 
 func TestControlCommandLicenseServiceScope(t *testing.T) {
 	ctx := setupControlFlowTest(t)
-	_, nodeID := prepareControlFlowTarget(t, ctx)
+	_, nodeID, nodeCtx := prepareControlFlowTarget(t, ctx)
 	controlService := NewControlService()
 
 	var binding model.NodeLicenseBinding
 	if err := global.DB.WithContext(ctx).Where("node_id = ?", nodeID).First(&binding).Error; err != nil {
 		t.Fatalf("get node binding: %v", err)
+	}
+	topic := "nodes/control-node/scope"
+	if _, err := controlService.ReportNodeCapability(nodeCtx, ReportNodeCapabilityCommand{
+		NodeID:            nodeID,
+		ServiceIdentifier: "restart_process",
+		Protocol:          "mqtt",
+		Endpoint:          &topic,
+		Schema:            json.RawMessage(`{"fields":{"proc":{"source":"process_name","type":"string","required":true}}}`),
+	}); err != nil {
+		t.Fatalf("report node capability: %v", err)
 	}
 	if err := global.DB.WithContext(ctx).Create(&model.LicenseServiceScope{
 		LicenseID:         binding.LicenseID,
@@ -483,16 +502,6 @@ func TestControlCommandLicenseServiceScope(t *testing.T) {
 		t.Fatalf("create disallowed scope: %v", err)
 	}
 
-	topic := "nodes/control-node/scope"
-	if _, err := controlService.ReportNodeCapability(ctx, ReportNodeCapabilityCommand{
-		NodeID:            nodeID,
-		ServiceIdentifier: "restart_process",
-		Protocol:          "mqtt",
-		Endpoint:          &topic,
-		Schema:            json.RawMessage(`{"fields":{"proc":{"source":"process_name","type":"string","required":true}}}`),
-	}); err != nil {
-		t.Fatalf("report node capability: %v", err)
-	}
 	_, err := controlService.CreateControlCommand(ctx, CreateControlCommand{
 		NodeID:            nodeID,
 		ServiceIdentifier: "restart_process",
@@ -528,7 +537,7 @@ func TestControlCommandLicenseServiceScope(t *testing.T) {
 
 func TestCompleteControlCommandAndHeartbeatPendingSummary(t *testing.T) {
 	ctx := setupControlFlowTest(t)
-	productID, nodeID := prepareControlFlowTarget(t, ctx)
+	productID, nodeID, nodeCtx := prepareControlFlowTarget(t, ctx)
 	controlService := NewControlService()
 
 	services, err := controlService.ListControlServices(ctx, &productID)
@@ -550,7 +559,7 @@ func TestCompleteControlCommandAndHeartbeatPendingSummary(t *testing.T) {
 	}
 
 	topic := "nodes/control-node/async"
-	if _, err := controlService.ReportNodeCapability(ctx, ReportNodeCapabilityCommand{
+	if _, err := controlService.ReportNodeCapability(nodeCtx, ReportNodeCapabilityCommand{
 		NodeID:            nodeID,
 		ServiceIdentifier: "restart_process",
 		Protocol:          "mqtt",
@@ -598,7 +607,7 @@ func TestCompleteControlCommandAndHeartbeatPendingSummary(t *testing.T) {
 		t.Fatalf("pending summary mismatch: %#v", pending.PendingControl)
 	}
 
-	completed, err := controlService.CompleteControlCommand(ctx, CompleteControlCommandCommand{
+	completed, err := controlService.CompleteControlCommand(nodeCtx, CompleteControlCommandCommand{
 		CommandID: command.ID,
 		Status:    "success",
 		Result:    json.RawMessage(`{"applied":true}`),
@@ -652,7 +661,7 @@ func (f *fakeMQTTPublisher) Publish(ctx context.Context, topic string, payload [
 	return nil
 }
 
-func prepareControlFlowTarget(t *testing.T, ctx context.Context) (uint, uint) {
+func prepareControlFlowTarget(t *testing.T, ctx context.Context) (uint, uint, context.Context) {
 	t.Helper()
 
 	productService := NewProductService()
@@ -689,6 +698,10 @@ func prepareControlFlowTarget(t *testing.T, ctx context.Context) (uint, uint) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	nodeCtx, err := AuthenticateNode(ctx, register.NodeToken)
+	if err != nil {
+		t.Fatalf("node auth: %v", err)
+	}
 	if _, err := accessService.Heartbeat(ctx, "control-node-shared", product.ID, "1.0.0", license.LicenseKey); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -705,5 +718,5 @@ func prepareControlFlowTarget(t *testing.T, ctx context.Context) (uint, uint) {
 		t.Fatalf("create control service: %v", err)
 	}
 
-	return product.ID, register.NodeID
+	return product.ID, register.NodeID, nodeCtx
 }

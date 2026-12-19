@@ -40,13 +40,27 @@ func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *e
 			return false, WrapInternal("create binding failed", err)
 		}
 	} else {
+		// A new enrollment may reuse a binding row. Never inherit an old
+		// endpoint or outstanding command from the previous enrollment.
+		if binding.ControlTokenHash != "" {
+			if err := tx.WithContext(ctx).Model(&model.NodeServiceCapability{}).Where("binding_id = ?", binding.ID).
+				Updates(map[string]interface{}{"binding_id": 0, "status": NodeCapabilityStatusDisabled}).Error; err != nil {
+				return false, WrapInternal("clear previous control capability failed", err)
+			}
+			if err := tx.WithContext(ctx).Model(&model.ControlCommand{}).
+				Where("binding_id = ? AND status IN ?", binding.ID, []int{ControlCommandStatusPending, ControlCommandStatusSent, ControlCommandStatusRunning}).
+				Update("binding_id", 0).Error; err != nil {
+				return false, WrapInternal("clear previous control command failed", err)
+			}
+		}
 		if err := tx.WithContext(ctx).Model(&binding).Updates(map[string]interface{}{
-			"product_id": productID,
-			"status":     entity.BindingStatusBound,
-			"is_bound":   true,
-			"bound_at":   &now,
-			"unbound_at": nil,
-			"updated_at": now,
+			"product_id":         productID,
+			"status":             entity.BindingStatusBound,
+			"is_bound":           true,
+			"bound_at":           &now,
+			"unbound_at":         nil,
+			"control_token_hash": "",
+			"updated_at":         now,
 		}).Error; err != nil {
 			return false, WrapInternal("update binding failed", err)
 		}

@@ -110,6 +110,7 @@ export interface ControlCommandData {
 }
 
 export interface RegisterResult {
+  node_token?: string;
   node_id: number;
   license_id: number;
   product_id: number;

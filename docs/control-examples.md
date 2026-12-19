@@ -1,13 +1,13 @@
 # 节点控制接口示例
 
-本文档记录节点控制链路的最小调用顺序。示例假设服务端地址为 `http://localhost:8080`，并且已经完成产品、版本、License 创建，以及节点注册，已拿到 `node_id`。
+本文档记录节点控制链路的最小调用顺序。示例假设服务端地址为 `http://localhost:8080`，并且已经完成产品、版本、License 创建，以及节点注册，已拿到 `node_id` 及本次绑定的 `node_token`。先在服务端开启 `NEXUS_CONTROL_ENABLED=true`。下面的管理请求使用管理员令牌。设备端只使用自身的节点令牌（示例中存放在 `NEXUS_NODE_TOKEN`），不要把管理员凭据交给设备。
 
 ## 1. 创建控制服务
 
 控制服务是服务端定义的能力，例如 `restart_process`。
 
 ```bash
-curl -X POST http://localhost:8080/control-services \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/control-services \
   -H "Content-Type: application/json" \
   -d '{
     "product_id": 1,
@@ -37,7 +37,7 @@ curl -X POST http://localhost:8080/control-services \
 HTTP 协议下，`endpoint` 表示节点接收命令的 URL。
 
 ```bash
-curl -X POST http://localhost:8080/node-capabilities \
+curl -H "Authorization: Bearer $NEXUS_NODE_TOKEN" -X POST http://localhost:8080/node-capabilities \
   -H "Content-Type: application/json" \
   -d '{
     "node_id": 1,
@@ -58,7 +58,7 @@ curl -X POST http://localhost:8080/node-capabilities \
 MQTT 协议下，`endpoint` 表示服务端发布命令的 topic。服务端需要在 `config-dev.yml` 中配置 `mqtt.broker_url`。
 
 ```bash
-curl -X POST http://localhost:8080/node-capabilities \
+curl -H "Authorization: Bearer $NEXUS_NODE_TOKEN" -X POST http://localhost:8080/node-capabilities \
   -H "Content-Type: application/json" \
   -d '{
     "node_id": 1,
@@ -81,12 +81,12 @@ WebSocket 协议下，节点不需要提供 `endpoint`，而是主动连接服�
 ws://localhost:8080/node-control/ws?node_id=1
 ```
 
-服务端会在创建控制指令时按 `node_id` 找到该连接并发送命令。
+WebSocket 握手请求头需携带 `Authorization: Bearer <node_token>`，令牌不要放入 URL。服务端会在创建控制指令时按 `node_id` 找到该连接并发送命令。
 
 ## 3. 创建并下发控制指令
 
 ```bash
-curl -X POST http://localhost:8080/control-commands \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/control-commands \
   -H "Content-Type: application/json" \
   -d '{
     "node_id": 1,
@@ -142,7 +142,7 @@ WebSocket 节点执行后返回：
 MQTT 节点或无法保持 WebSocket 响应等待的节点，可以在执行完成后通过 HTTP 回执更新指令状态：
 
 ```bash
-curl -X POST http://localhost:8080/control-commands/10/complete \
+curl -H "Authorization: Bearer $NEXUS_NODE_TOKEN" -X POST http://localhost:8080/control-commands/10/complete \
   -H "Content-Type: application/json" \
   -d '{
     "status": "success",
@@ -173,7 +173,7 @@ curl -X POST http://localhost:8080/control-commands/10/complete \
 ## 7. 查询指令结果
 
 ```bash
-curl http://localhost:8080/control-commands/10
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" http://localhost:8080/control-commands/10
 ```
 
 状态值说明：

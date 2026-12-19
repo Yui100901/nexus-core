@@ -2,6 +2,8 @@
 
 本文档补充 License、节点、访问接入、监控和审计接口的常用调用示例。示例假设服务端地址为 `http://localhost:8080`。
 
+管理请求从环境变量 `NEXUS_ADMIN_TOKEN` 读取管理员令牌。请先按[认证说明](auth.md)配置。客户端注册和心跳不应携带管理员令牌。完整 Key 仅在[首次发放](license-key-handling.md)时返回。续期重试请参阅[续期幂等规则](license-renewal.md)。
+
 ## 通用查询参数
 
 列表接口统一支持：
@@ -13,7 +15,7 @@
 例如：
 
 ```bash
-curl "http://localhost:8080/monitor/nodes/heartbeats?page=1&page_size=20"
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" "http://localhost:8080/monitor/nodes/heartbeats?page=1&page_size=20"
 ```
 
 ## 产品与版本
@@ -21,7 +23,7 @@ curl "http://localhost:8080/monitor/nodes/heartbeats?page=1&page_size=20"
 创建产品：
 
 ```bash
-curl -X POST http://localhost:8080/products \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/products \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Demo Product",
@@ -32,19 +34,19 @@ curl -X POST http://localhost:8080/products \
 创建并立即发布版本：
 
 ```bash
-curl -X POST http://localhost:8080/products/versions \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/products/versions \
   -H "Content-Type: application/json" \
   -d '{
     "product_id": 1,
     "version_code": "1.0.0",
-    "method": 0
+    "release_method": 0
   }'
 ```
 
 创建定时发布版本：
 
 ```bash
-curl -X POST http://localhost:8080/products/versions \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/products/versions \
   -H "Content-Type: application/json" \
   -d '{
     "product_id": 1,
@@ -63,7 +65,7 @@ curl -X POST http://localhost:8080/products/versions \
 创建 License：
 
 ```bash
-curl -X POST http://localhost:8080/licenses \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/licenses \
   -H "Content-Type: application/json" \
   -d '{
     "product_id": 1,
@@ -77,7 +79,7 @@ curl -X POST http://localhost:8080/licenses \
 批量创建 License：
 
 ```bash
-curl -X POST http://localhost:8080/licenses/batch \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/licenses/batch \
   -H "Content-Type: application/json" \
   -d '{
     "product_id": 1,
@@ -93,22 +95,22 @@ curl -X POST http://localhost:8080/licenses/batch \
 查询、更新、续期、吊销和恢复：
 
 ```bash
-curl http://localhost:8080/licenses/1
-curl 'http://localhost:8080/licenses?license_key_suffix=1234'
-curl -X POST http://localhost:8080/licenses/lookup \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" http://localhost:8080/licenses/1
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" 'http://localhost:8080/licenses?license_key_suffix=1234'
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/licenses/lookup \
   -H "Content-Type: application/json" \
   -d '{"license_key":"YOUR_LICENSE_KEY"}'
 
-curl -X PATCH http://localhost:8080/licenses/1 \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X PATCH http://localhost:8080/licenses/1 \
   -H "Content-Type: application/json" \
   -d '{"max_nodes": 3, "max_concurrent": 2, "feature_mask": "control"}'
 
-curl -X POST http://localhost:8080/licenses/1/renew \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/licenses/1/renew \
   -H "Content-Type: application/json" \
   -d '{"extra_hours": 168}'
 
-curl -X POST http://localhost:8080/licenses/1/revoke
-curl -X POST http://localhost:8080/licenses/1/restore
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/licenses/1/revoke
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/licenses/1/restore
 ```
 
 过期 License 可以通过正向续期恢复；吊销 License 需要先调用恢复接口，再执行续期。
@@ -148,10 +150,10 @@ curl -X POST http://localhost:8080/access/heartbeat \
 查询和更新节点：
 
 ```bash
-curl http://localhost:8080/nodes/1
-curl http://localhost:8080/node-devices/demo-node-001
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" http://localhost:8080/nodes/1
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" http://localhost:8080/node-devices/demo-node-001
 
-curl -X PATCH http://localhost:8080/nodes/1 \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X PATCH http://localhost:8080/nodes/1 \
   -H "Content-Type: application/json" \
   -d '{"metadata": "{\"os\":\"windows\",\"version\":\"1.0.0\"}"}'
 ```
@@ -159,13 +161,13 @@ curl -X PATCH http://localhost:8080/nodes/1 \
 封禁、解封和解绑：
 
 ```bash
-curl -X POST http://localhost:8080/nodes/1/ban \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/nodes/1/ban \
   -H "Content-Type: application/json" \
   -d '{"reason": "manual review"}'
 
-curl -X POST http://localhost:8080/nodes/1/unban
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/nodes/1/unban
 
-curl -X DELETE http://localhost:8080/node-bindings \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X DELETE http://localhost:8080/node-bindings \
   -H "Content-Type: application/json" \
   -d '{"node_id": 1, "license_id": 1}'
 ```
@@ -175,19 +177,19 @@ curl -X DELETE http://localhost:8080/node-bindings \
 在线摘要：
 
 ```bash
-curl http://localhost:8080/monitor/online
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" http://localhost:8080/monitor/online
 ```
 
 节点最近心跳：
 
 ```bash
-curl "http://localhost:8080/monitor/nodes/heartbeats?page=1&page_size=20"
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" "http://localhost:8080/monitor/nodes/heartbeats?page=1&page_size=20"
 ```
 
 审计日志：
 
 ```bash
-curl "http://localhost:8080/audit-logs?resource_type=license&resource_id=1&page=1&page_size=20"
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" "http://localhost:8080/audit-logs?resource_type=license&resource_id=1&page=1&page_size=20"
 ```
 
 ## 节点强制下线
@@ -195,9 +197,9 @@ curl "http://localhost:8080/audit-logs?resource_type=license&resource_id=1&page=
 服务端可以将任意节点置为强制下线状态。强制下线后，节点继续发送心跳会收到 `403`；节点重新执行 `/access/register` 注册或握手时，服务端会恢复节点为正常状态并允许后续心跳。产品侧检测到 `403` 后的退出、重试或提示策略由产品自行实现。
 
 ```bash
-curl -X POST http://localhost:8080/nodes/1/force-offline \
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/nodes/1/force-offline \
   -H "Content-Type: application/json" \
   -d '{"reason": "operator requested"}'
 
-curl -X POST http://localhost:8080/nodes/1/restore-online
+curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -X POST http://localhost:8080/nodes/1/restore-online
 ```
