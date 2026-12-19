@@ -4,6 +4,15 @@
 // @host localhost:8080
 // @BasePath /
 // @schemes http
+// @Security AdminBearer
+// @securityDefinitions.apikey AdminBearer
+// @in header
+// @name Authorization
+// @description 输入 Bearer 和空格，再附管理员令牌。只用于管理接口。
+// @securityDefinitions.apikey NodeBearer
+// @in header
+// @name Authorization
+// @description 输入 Bearer 和空格，再附注册时领取的节点令牌。需要开启远控。
 
 package main
 

@@ -98,7 +98,7 @@ func (c *NodeController) ListNodes(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param body body dto.CreateNodeCommand true "Create Node"
-// @Success 200 {object} entity.Node
+// @Success 200 {object} api.CommonResponse{data=service.NodeData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /nodes [post]
@@ -125,7 +125,7 @@ func (c *NodeController) CreateNode(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param id path uint true "Node ID"
-// @Success 200 {object} entity.Node
+// @Success 200 {object} api.CommonResponse{data=service.NodeData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Router /nodes/{id} [get]
@@ -149,8 +149,8 @@ func (c *NodeController) GetByID(ctx *gin.Context) {
 // @Tags nodes
 // @Accept json
 // @Produce json
-// @Param device_code query string true "Device Code"
-// @Success 200 {object} entity.Node
+// @Param device_code path string true "Device Code"
+// @Success 200 {object} api.CommonResponse{data=service.NodeData}
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Router /node-devices/{device_code} [get]
@@ -181,7 +181,7 @@ func (c *NodeController) GetByDeviceCode(ctx *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param body body dto.AddBindingCommand true "Add Binding"
-// @Success 200 {object} entity.NodeLicenseBinding
+// @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /node-bindings [post]

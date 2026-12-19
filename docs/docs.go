@@ -88,7 +88,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/api.CommonResponse"
                         }
                     }
-                }
+                },
+                "security": []
             }
         },
         "/access/register": {
@@ -105,6 +106,12 @@ const docTemplate = `{
                 ],
                 "summary": "Client auto bind",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Bearer previous access session or node credential for rotation only",
+                        "name": "Authorization",
+                        "in": "header"
+                    },
                     {
                         "description": "Register",
                         "name": "body",
@@ -158,7 +165,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/api.CommonResponse"
                         }
                     }
-                }
+                },
+                "security": []
             }
         },
         "/audit-logs": {
@@ -482,7 +490,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/api.CommonResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeBearer": []
+                    }
+                ]
             }
         },
         "/control-services": {
@@ -1196,6 +1209,15 @@ const docTemplate = `{
                     "licenses"
                 ],
                 "summary": "Archive one license and remove its bindings",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "License ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -1441,16 +1463,14 @@ const docTemplate = `{
                 "tags": [
                     "licenses"
                 ],
-                "summary": "Update license status",
+                "summary": "Revoke license",
                 "parameters": [
                     {
-                        "description": "Update status",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dto.UpdateLicenseStatusCommand"
-                        }
+                        "type": "integer",
+                        "description": "License ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
                     }
                 ],
                 "responses": {
@@ -1578,7 +1598,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/entity.NodeLicenseBinding"
+                            "$ref": "#/definitions/api.CommonResponse"
                         }
                     },
                     "400": {
@@ -1652,13 +1672,6 @@ const docTemplate = `{
                 ],
                 "summary": "Revoke one device access session",
                 "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Bearer administrator token",
-                        "name": "Authorization",
-                        "in": "header",
-                        "required": true
-                    },
                     {
                         "description": "Target binding",
                         "name": "body",
@@ -1809,7 +1822,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/api.CommonResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeBearer": []
+                    }
+                ]
             }
         },
         "/node-cleanups/unbound": {
@@ -1888,7 +1906,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/api.CommonResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "NodeBearer": []
+                    }
+                ]
             }
         },
         "/node-devices/{device_code}": {
@@ -1908,7 +1931,7 @@ const docTemplate = `{
                         "type": "string",
                         "description": "Device Code",
                         "name": "device_code",
-                        "in": "query",
+                        "in": "path",
                         "required": true
                     }
                 ],
@@ -1916,7 +1939,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/entity.Node"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.NodeData"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "400": {
@@ -2025,7 +2060,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/entity.Node"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.NodeData"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "400": {
@@ -2068,7 +2115,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/entity.Node"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.CommonResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.NodeData"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "400": {
@@ -2710,13 +2769,11 @@ const docTemplate = `{
                 "summary": "Delete product",
                 "parameters": [
                     {
-                        "description": "{\\",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "type": "object"
-                        }
+                        "type": "integer",
+                        "description": "Product ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
                     }
                 ],
                 "responses": {
@@ -3451,6 +3508,51 @@ const docTemplate = `{
                     }
                 }
             }
+        },
+        "/admin/session": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "验证管理员令牌并查询远控开关",
+                "responses": {
+                    "200": {
+                        "description": "data.control_enabled 为布尔值",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/health": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "服务存活检查",
+                "responses": {
+                    "200": {
+                        "description": "data.status 为 ok",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                },
+                "security": []
+            }
         }
     },
     "definitions": {
@@ -3947,18 +4049,6 @@ const docTemplate = `{
                 }
             }
         },
-        "dto.UpdateLicenseStatusCommand": {
-            "type": "object",
-            "required": [
-                "id"
-            ],
-            "properties": {
-                "id": {
-                    "description": "许可证ID",
-                    "type": "integer"
-                }
-            }
-        },
         "dto.UpdateMinVersionCommand": {
             "description": "Command to update min supported version",
             "type": "object",
@@ -4006,75 +4096,6 @@ const docTemplate = `{
                 "status": {
                     "description": "1 启用，2 禁用，3 废弃",
                     "type": "integer"
-                }
-            }
-        },
-        "entity.BindingStatus": {
-            "type": "integer",
-            "enum": [
-                0,
-                1
-            ],
-            "x-enum-comments": {
-                "BindingStatusBound": "1 绑定",
-                "BindingStatusUnbound": "0 未绑定"
-            },
-            "x-enum-descriptions": [
-                "0 未绑定",
-                "1 绑定"
-            ],
-            "x-enum-varnames": [
-                "BindingStatusUnbound",
-                "BindingStatusBound"
-            ]
-        },
-        "entity.Node": {
-            "type": "object",
-            "properties": {
-                "deviceCode": {
-                    "description": "设备唯一识别码，用于区分不同设备",
-                    "type": "string"
-                },
-                "id": {
-                    "description": "节点唯一标识符",
-                    "type": "integer"
-                },
-                "metadata": {
-                    "description": "设备元信息，包含操作系统、版本等信息",
-                    "type": "string"
-                },
-                "status": {
-                    "description": "是否被封禁，0 = 未封禁，1 = 已封禁",
-                    "type": "integer"
-                }
-            }
-        },
-        "entity.NodeLicenseBinding": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "description": "绑定关系唯一标识符",
-                    "type": "integer"
-                },
-                "licenseID": {
-                    "description": "关联的许可证ID，指向License实体",
-                    "type": "integer"
-                },
-                "nodeID": {
-                    "description": "绑定的节点ID，指向Node实体",
-                    "type": "integer"
-                },
-                "productID": {
-                    "description": "关联的产品ID，指向Product实体",
-                    "type": "integer"
-                },
-                "status": {
-                    "description": "绑定状态，表示当前绑定的状态",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/entity.BindingStatus"
-                        }
-                    ]
                 }
             }
         },
@@ -4420,8 +4441,44 @@ const docTemplate = `{
                     }
                 }
             }
+        },
+        "service.NodeData": {
+            "type": "object",
+            "properties": {
+                "device_code": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "metadata": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "integer"
+                }
+            }
         }
-    }
+    },
+    "securityDefinitions": {
+        "AdminBearer": {
+            "description": "输入 Bearer 和空格，再附管理员令牌。只用于管理接口。",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
+        },
+        "NodeBearer": {
+            "description": "输入 Bearer 和空格，再附注册时领取的节点令牌。需要开启远控。",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
+        }
+    },
+    "security": [
+        {
+            "AdminBearer": []
+        }
+    ]
 }`
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it

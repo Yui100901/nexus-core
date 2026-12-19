@@ -283,7 +283,7 @@ func (c *ProductController) DeleteVersion(ctx *gin.Context) {
 // @Tags products
 // @Accept json
 // @Produce json
-// @Param body body object true "{\"id\": <product id>}"
+// @Param id path uint true "Product ID"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse

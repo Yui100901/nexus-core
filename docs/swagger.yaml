@@ -1,5 +1,16 @@
 basePath: /
 definitions:
+  service.NodeData:
+    properties:
+      device_code:
+        type: string
+      id:
+        type: integer
+      metadata:
+        type: string
+      status:
+        type: integer
+    type: object
   service.ServiceScopeSelection:
     properties:
       mode:
@@ -578,14 +589,6 @@ definitions:
         type: string
         x-nullable: true
     type: object
-  dto.UpdateLicenseStatusCommand:
-    properties:
-      id:
-        description: 许可证ID
-        type: integer
-    required:
-    - id
-    type: object
   dto.UpdateMinVersionCommand:
     description: Command to update min supported version
     properties:
@@ -620,54 +623,6 @@ definitions:
         description: 1 启用，2 禁用，3 废弃
         type: integer
     type: object
-  entity.BindingStatus:
-    enum:
-    - 0
-    - 1
-    type: integer
-    x-enum-comments:
-      BindingStatusBound: 1 绑定
-      BindingStatusUnbound: 0 未绑定
-    x-enum-descriptions:
-    - 0 未绑定
-    - 1 绑定
-    x-enum-varnames:
-    - BindingStatusUnbound
-    - BindingStatusBound
-  entity.Node:
-    properties:
-      deviceCode:
-        description: 设备唯一识别码，用于区分不同设备
-        type: string
-      id:
-        description: 节点唯一标识符
-        type: integer
-      metadata:
-        description: 设备元信息，包含操作系统、版本等信息
-        type: string
-      status:
-        description: 是否被封禁，0 = 未封禁，1 = 已封禁
-        type: integer
-    type: object
-  entity.NodeLicenseBinding:
-    properties:
-      id:
-        description: 绑定关系唯一标识符
-        type: integer
-      licenseID:
-        description: 关联的许可证ID，指向License实体
-        type: integer
-      nodeID:
-        description: 绑定的节点ID，指向Node实体
-        type: integer
-      productID:
-        description: 关联的产品ID，指向Product实体
-        type: integer
-      status:
-        allOf:
-        - $ref: '#/definitions/entity.BindingStatus'
-        description: 绑定状态，表示当前绑定的状态
-    type: object
 host: localhost:8080
 info:
   contact: {}
@@ -675,6 +630,35 @@ info:
   title: Nexus Core API
   version: 0.0.1
 paths:
+  /health:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: data.status 为 ok
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      security: []
+      summary: 服务存活检查
+      tags:
+      - system
+  /admin/session:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: data.control_enabled 为布尔值
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: 验证管理员令牌并查询远控开关
+      tags:
+      - system
   /licenses/{id}/force-offline:
     post:
       description: Requires administrator access. Releases seats and invalidates sessions
@@ -1130,6 +1114,7 @@ paths:
           description: Service Unavailable
           schema:
             $ref: '#/definitions/api.CommonResponse'
+      security: []
       summary: Client heartbeat
       tags:
       - access
@@ -1139,6 +1124,11 @@ paths:
       - application/json
       description: 注册成功后返回 feature_mask、entitlement_version 和 expired_at。
       parameters:
+      - description: Bearer previous access session or node credential for rotation
+          only
+        in: header
+        name: Authorization
+        type: string
       - description: Register
         in: body
         name: body
@@ -1176,6 +1166,7 @@ paths:
           description: Service Unavailable
           schema:
             $ref: '#/definitions/api.CommonResponse'
+      security: []
       summary: Client auto bind
       tags:
       - access
@@ -1389,6 +1380,8 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.CommonResponse'
+      security:
+      - NodeBearer: []
       summary: Complete a control command
       tags:
       - control-commands
@@ -1776,6 +1769,12 @@ paths:
     delete:
       consumes:
       - application/json
+      parameters:
+      - description: License ID
+        in: path
+        name: id
+        required: true
+        type: integer
       produces:
       - application/json
       responses:
@@ -1970,12 +1969,11 @@ paths:
       consumes:
       - application/json
       parameters:
-      - description: Update status
-        in: body
-        name: body
+      - description: License ID
+        in: path
+        name: id
         required: true
-        schema:
-          $ref: '#/definitions/dto.UpdateLicenseStatusCommand'
+        type: integer
       produces:
       - application/json
       responses:
@@ -1991,7 +1989,7 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.CommonResponse'
-      summary: Update license status
+      summary: Revoke license
       tags:
       - licenses
   /licenses/batch:
@@ -2121,7 +2119,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/entity.NodeLicenseBinding'
+            $ref: '#/definitions/api.CommonResponse'
         "400":
           description: Bad Request
           schema:
@@ -2138,11 +2136,6 @@ paths:
       consumes:
       - application/json
       parameters:
-      - description: Bearer administrator token
-        in: header
-        name: Authorization
-        required: true
-        type: string
       - description: Target binding
         in: body
         name: body
@@ -2152,23 +2145,23 @@ paths:
       produces:
       - application/json
       responses:
-        '200':
+        "200":
           description: OK
           schema:
             $ref: '#/definitions/api.CommonResponse'
-        '400':
+        "400":
           description: Bad Request
           schema:
             $ref: '#/definitions/api.CommonResponse'
-        '401':
+        "401":
           description: Unauthorized
           schema:
             $ref: '#/definitions/api.CommonResponse'
-        '404':
+        "404":
           description: Not Found
           schema:
             $ref: '#/definitions/api.CommonResponse'
-        '500':
+        "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.CommonResponse'
@@ -2243,6 +2236,8 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.CommonResponse'
+      security:
+      - NodeBearer: []
       summary: Report node capability
       tags:
       - node-capabilities
@@ -2297,6 +2292,8 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.CommonResponse'
+      security:
+      - NodeBearer: []
       summary: Connect node control websocket
       tags:
       - node-control
@@ -2306,7 +2303,7 @@ paths:
       - application/json
       parameters:
       - description: Device Code
-        in: query
+        in: path
         name: device_code
         required: true
         type: string
@@ -2316,7 +2313,12 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/entity.Node'
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.NodeData'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -2387,7 +2389,12 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/entity.Node'
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.NodeData'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -2442,7 +2449,12 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/entity.Node'
+            allOf:
+            - $ref: '#/definitions/api.CommonResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/service.NodeData'
+              type: object
         "400":
           description: Bad Request
           schema:
@@ -2653,12 +2665,11 @@ paths:
       consumes:
       - application/json
       parameters:
-      - description: '{\'
-        in: body
-        name: body
+      - description: Product ID
+        in: path
+        name: id
         required: true
-        schema:
-          type: object
+        type: integer
       produces:
       - application/json
       responses:
@@ -2884,3 +2895,16 @@ paths:
 schemes:
 - http
 swagger: "2.0"
+security:
+- AdminBearer: []
+securityDefinitions:
+  AdminBearer:
+    description: 输入 Bearer 和空格，再附管理员令牌。只用于管理接口。
+    in: header
+    name: Authorization
+    type: apiKey
+  NodeBearer:
+    description: 输入 Bearer 和空格，再附注册时领取的节点令牌。需要开启远控。
+    in: header
+    name: Authorization
+    type: apiKey

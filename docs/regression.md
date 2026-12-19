@@ -40,3 +40,25 @@ git diff --exit-code -- package.json package-lock.json
 NEXUS_MQTT_INTEGRATION=1 NEXUS_MQTT_BROKER_VERSION=2.0.18 \
   go test -mod=readonly -v -count=1 -timeout=60s -run '^TestMQTTBrokerEndToEnd$' ./api
 ```
+
+## 协议和接口文档检查
+
+以下命令从仓库根目录运行。Swagger 检查对照实际路由、参数与认证要求，并比对编译进服务的规范和仓库里的 JSON。示例节点共用的参数检查覆盖错误节点、服务、指令 ID、取值范围、额外字段和超大输入。
+
+```sh
+go test -mod=readonly -count=1 -run '^TestSwaggerRoutesAndCredentials$' ./api
+go test -mod=readonly -count=1 ./examples/...
+go build -mod=readonly ./examples/...
+```
+
+发布前再按[接入协议对照](protocols.md)实际下发一次 `read_health`，核对状态 3、转换结果和心跳待办。管理台的离线浏览器检查不会连接真实后端，建议在独立库中按[管理台操作手册](admin-guide.md)复查创建产品、首次注册、换机、降档、强制下线和归档。验收记录见[本轮报告](test-report.md)。
+
+## Windows 发布演练
+
+在安装了 Go、C 编译器及 PowerShell 的 Windows 测试机，从仓库根目录执行。该脚本使用临时目录和端口，覆盖测试、Race、构建、Swagger、示例程序及重启恢复。若本机策略限制脚本执行，请按所在组织的脚本签名流程处理。
+
+```powershell
+.\scripts\release-validate.ps1 -Port 18081
+```
+
+脚本可选参数 `-MqttBrokerUrl` 用于配置启动检查。真实收发仍须运行上文的 Broker 测试。

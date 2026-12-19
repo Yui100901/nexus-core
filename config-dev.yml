@@ -16,12 +16,6 @@ db_list:
       max_idle_conns: 1
       conn_max_lifetime: 30
 
-# Example for another database:
-#    - name: analytics_db
-#      db_type: postgres
-#      db_path: host=127.0.0.1 port=5432 user=admin password=secret dbname=analytics sslmode=disable
-#      max_open_conns: 50
-
 mqtt:
   broker_url: ""
   client_id: nexus-core-control
