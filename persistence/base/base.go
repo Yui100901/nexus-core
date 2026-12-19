@@ -93,6 +93,7 @@ func AutoMigrate(db *gorm.DB) {
 	// 自动迁移模型，确保表存在
 	if err := db.AutoMigrate(
 		&model.License{},
+		&model.LicenseRenewal{},
 		&model.LicenseProductScope{},
 		&model.LicenseServiceScope{},
 		&model.Product{},

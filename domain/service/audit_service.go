@@ -68,7 +68,7 @@ func (s *AuditService) ListAuditLogs(ctx context.Context, cmd ListAuditLogsComma
 	return data, nil
 }
 
-func recordAuditLog(ctx context.Context, db *gorm.DB, resourceType string, resourceID uint, action string, data interface{}) {
+func recordAuditLog(ctx context.Context, db *gorm.DB, resourceType string, resourceID uint, action string, data interface{}) error {
 	if db == nil {
 		db = global.DB
 	}
@@ -87,7 +87,10 @@ func recordAuditLog(ctx context.Context, db *gorm.DB, resourceType string, resou
 		Operator:     "system",
 		Data:         payload,
 	}
-	_ = db.WithContext(ctx).Create(&log).Error
+	if err := db.WithContext(ctx).Create(&log).Error; err != nil {
+		return WrapInternal("write audit log failed", err)
+	}
+	return nil
 }
 
 func toAuditLogData(log *model.AuditLog) AuditLogData {

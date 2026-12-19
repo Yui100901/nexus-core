@@ -257,7 +257,11 @@ func (c *LicenseController) UpdateLicense(ctx *gin.Context) {
 // @Tags licenses
 // @Accept json
 // @Produce json
-// @Param body body dto.UpdateLicenseCommand true "renew License"
+// @Param id path uint true "License ID"
+// @Param body body dto.RenewLicenseCommand true "renew License"
+// @Failure 403 {object} api.CommonResponse
+// @Failure 404 {object} api.CommonResponse
+// @Failure 409 {object} api.CommonResponse
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
@@ -277,8 +281,9 @@ func (c *LicenseController) RenewLicense(ctx *gin.Context) {
 	}
 
 	if err := c.ls.RenewLicense(ctx.Request.Context(), service.RenewLicenseCommand{
-		ID:         cmd.ID,
-		ExtraHours: cmd.ExtraHours,
+		ID:          cmd.ID,
+		ExtraHours:  cmd.ExtraHours,
+		OperationID: cmd.OperationID,
 	}); err != nil {
 		HandleError(ctx, err)
 		return

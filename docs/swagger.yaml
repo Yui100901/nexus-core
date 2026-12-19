@@ -237,6 +237,18 @@ definitions:
     - product_id
     - version_id
     type: object
+  dto.RenewLicenseCommand:
+    properties:
+      extra_hours:
+        type: integer
+      id:
+        type: integer
+      operation_id:
+        description: 可选，同一授权内的续期幂等标识
+        type: string
+    required:
+    - extra_hours
+    type: object
   dto.ReportNodeCapabilityCommand:
     properties:
       endpoint:
@@ -1046,12 +1058,17 @@ paths:
       consumes:
       - application/json
       parameters:
+      - description: License ID
+        in: path
+        name: id
+        required: true
+        type: integer
       - description: renew License
         in: body
         name: body
         required: true
         schema:
-          $ref: '#/definitions/dto.UpdateLicenseCommand'
+          $ref: '#/definitions/dto.RenewLicenseCommand'
       produces:
       - application/json
       responses:
@@ -1061,6 +1078,18 @@ paths:
             $ref: '#/definitions/api.CommonResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.CommonResponse'
         "500":

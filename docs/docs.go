@@ -1011,12 +1011,19 @@ const docTemplate = `{
                 "summary": "renew license",
                 "parameters": [
                     {
+                        "type": "integer",
+                        "description": "License ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
                         "description": "renew License",
                         "name": "body",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/dto.UpdateLicenseCommand"
+                            "$ref": "#/definitions/dto.RenewLicenseCommand"
                         }
                     }
                 ],
@@ -1029,6 +1036,24 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/api.CommonResponse"
                         }
@@ -2506,6 +2531,24 @@ const docTemplate = `{
                 "version_id": {
                     "description": "版本ID",
                     "type": "integer"
+                }
+            }
+        },
+        "dto.RenewLicenseCommand": {
+            "type": "object",
+            "required": [
+                "extra_hours"
+            ],
+            "properties": {
+                "extra_hours": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "operation_id": {
+                    "description": "可选，同一授权内的续期幂等标识",
+                    "type": "string"
                 }
             }
         },
