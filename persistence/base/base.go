@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"nexus-core/domain/entity"
@@ -170,7 +171,17 @@ func InitDatabaseSqlite(cfg global.DBConnectConfig) (*gorm.DB, error) {
 		}
 	}
 
-	db, err := gorm.Open(sqlite.Open(cfg.DBPath), databaseConfig())
+	dsn := cfg.DBPath
+	// Set the busy handler on every connection, including reads before admission.
+	// Preserve a deployment's explicit SQLite timeout.
+	if global.DatabaseSeatsEnabled() && !strings.Contains(strings.ToLower(dsn), "busy_timeout") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		dsn += sep + "_pragma=busy_timeout(2500)"
+	}
+	db, err := gorm.Open(sqlite.Open(dsn), databaseConfig())
 	if err != nil {
 		fmt.Println("Failed to connect Sqlite!")
 		return nil, err

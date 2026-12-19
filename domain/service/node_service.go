@@ -99,7 +99,7 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 			}
 			changed = before.DeviceCode != updates["device_code"]
 			if changed {
-				if err := clearAccessSessions(tx.Where("node_id = ?", cmd.ID)); err != nil {
+				if err := invalidateBindingAccess(tx.Where("node_id = ?", cmd.ID)); err != nil {
 					return err
 				}
 			}
@@ -305,7 +305,7 @@ func transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusComman
 	}
 
 	if action == "ban" || action == "force_offline" {
-		if err := clearAccessSessions(tx.Where("node_id = ?", cmd.NodeID)); err != nil {
+		if err := invalidateBindingAccess(tx.Where("node_id = ?", cmd.NodeID)); err != nil {
 			return err
 		}
 	}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sort"
 	"strconv"
 	"time"
 
@@ -49,10 +50,42 @@ func NewMonitorService() *MonitorService {
 }
 
 func (s *MonitorService) GetOnlineSummary(ctx context.Context) (*OnlineSummaryData, error) {
-	monitor.GlobalMonitor.ExpireDue()
-	snapshot := monitor.GlobalStat.Snapshot()
+	var nodes []OnlineNodeData
+	var err error
+	if global.DatabaseSeatsEnabled() {
+		nodes, err = databaseOnlineNodes(ctx)
+	} else {
+		nodes, err = localOnlineNodes(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
 	byProduct := map[uint]int{}
 	byLicense := map[uint]int{}
+	for _, item := range nodes {
+		byProduct[item.ProductID]++
+		byLicense[item.LicenseID]++
+	}
+	return &OnlineSummaryData{
+		TotalOnline: len(nodes),
+		Nodes:       nodes,
+		ByProduct:   onlineCounts(byProduct),
+		ByLicense:   onlineCounts(byLicense),
+	}, nil
+}
+
+func onlineCounts(values map[uint]int) []OnlineCountData {
+	counts := make([]OnlineCountData, 0, len(values))
+	for id, count := range values {
+		counts = append(counts, OnlineCountData{Key: uintToString(id), Count: count})
+	}
+	sort.Slice(counts, func(i, j int) bool { return counts[i].Key < counts[j].Key })
+	return counts
+}
+
+func localOnlineNodes(ctx context.Context) ([]OnlineNodeData, error) {
+	monitor.GlobalMonitor.ExpireDue()
+	snapshot := monitor.GlobalStat.Snapshot()
 
 	// Resolve names in batches so online stats contain only stable internal IDs.
 	deviceCodes := make(map[uint]string)
@@ -83,31 +116,8 @@ func (s *MonitorService) GetOnlineSummary(ctx context.Context) (*OnlineSummaryDa
 			DeviceCode: deviceCodes[item.NodeID],
 			LicenseID:  item.LicenseID,
 		})
-		byProduct[item.ProductID]++
-		byLicense[item.LicenseID]++
 	}
-
-	productCounts := make([]OnlineCountData, 0, len(byProduct))
-	for productID, count := range byProduct {
-		productCounts = append(productCounts, OnlineCountData{
-			Key:   uintToString(productID),
-			Count: count,
-		})
-	}
-	licenseCounts := make([]OnlineCountData, 0, len(byLicense))
-	for licenseID, count := range byLicense {
-		licenseCounts = append(licenseCounts, OnlineCountData{
-			Key:   uintToString(licenseID),
-			Count: count,
-		})
-	}
-
-	return &OnlineSummaryData{
-		TotalOnline: len(snapshot),
-		Nodes:       nodes,
-		ByProduct:   productCounts,
-		ByLicense:   licenseCounts,
-	}, nil
+	return nodes, nil
 }
 
 func (s *MonitorService) ListNodeHeartbeats(ctx context.Context, limit int) ([]NodeHeartbeatData, error) {

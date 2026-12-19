@@ -176,7 +176,7 @@ func (s *ProductService) UpdateProduct(ctx context.Context, cmd UpdateProductCom
 			audit["previous_status"] = before.Status
 			audit["status"] = *cmd.Status
 			if entity.ProductStatus(*cmd.Status) != entity.ProductStatusEnabled {
-				if err := clearAccessSessions(tx.Where("product_id = ?", cmd.ID)); err != nil {
+				if err := invalidateBindingAccess(tx.Where("product_id = ?", cmd.ID)); err != nil {
 					return err
 				}
 			}
