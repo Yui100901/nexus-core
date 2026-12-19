@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,7 +12,6 @@ import (
 	"nexus-core/persistence/model"
 
 	"github.com/gorilla/websocket"
-	"gorm.io/gorm"
 )
 
 type ControlCommandResponse struct {
@@ -30,11 +28,11 @@ type ControlWebSocketHub struct {
 }
 
 type controlWebSocketConnection struct {
-	nodeID  uint
-	conn    *websocket.Conn
-	writeMu sync.Mutex
-	mu      sync.Mutex
-	pending map[uint]chan ControlCommandResponse
+	identity nodeIdentity
+	conn     *websocket.Conn
+	writeMu  sync.Mutex
+	mu       sync.Mutex
+	pending  map[uint]chan ControlCommandResponse
 }
 
 var DefaultControlWebSocketHub = NewControlWebSocketHub()
@@ -42,11 +40,6 @@ var DefaultControlWebSocketHub = NewControlWebSocketHub()
 func NewControlWebSocketHub() *ControlWebSocketHub {
 	return &ControlWebSocketHub{
 		connections: make(map[uint]*controlWebSocketConnection),
-		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool {
-				return true
-			},
-		},
 	}
 }
 
@@ -55,18 +48,23 @@ func (h *ControlWebSocketHub) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 		return ErrBadRequest("node_id is required")
 	}
 
+	id := nodeFromContext(r.Context())
+	if err := id.authorize(r.Context(), nodeID, nil); err != nil {
+		return err
+	}
 	wsConn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return WrapInternal("upgrade websocket failed", err)
 	}
 
+	wsConn.SetReadLimit(1 << 20)
 	conn := &controlWebSocketConnection{
-		nodeID:  nodeID,
-		conn:    wsConn,
-		pending: make(map[uint]chan ControlCommandResponse),
+		identity: id,
+		conn:     wsConn,
+		pending:  make(map[uint]chan ControlCommandResponse),
 	}
 	h.register(conn)
-	defer h.unregister(nodeID, conn)
+	defer h.unregister(id.bindingID, conn)
 	defer wsConn.Close()
 
 	for {
@@ -77,18 +75,36 @@ func (h *ControlWebSocketHub) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 		if response.CommandID == 0 {
 			continue
 		}
-		if !conn.deliver(response) {
-			_ = recordControlCommandResponse(context.Background(), response)
+		if h.get(id.bindingID) != conn {
+			return nil
+		}
+		// Pending replies are checked by Dispatch against its command and this
+		// connection's identity. Asynchronous replies need an owner-scoped lookup.
+		if conn.deliver(response) {
+			continue
+		}
+		var command model.ControlCommand
+		err := global.DB.WithContext(r.Context()).
+			Where("id = ? AND node_id = ? AND binding_id = ?", response.CommandID, nodeID, id.bindingID).First(&command).Error
+		if err == nil {
+			_ = applyControlCommandResponse(r.Context(), &command, response)
 		}
 	}
 }
 
 func (h *ControlWebSocketHub) Dispatch(ctx context.Context, command *model.ControlCommand) error {
-	conn := h.get(command.NodeID)
+	conn := h.get(command.BindingID)
 	if conn == nil {
 		return ErrConflict("node websocket connection is not active")
 	}
 
+	serviceDef, err := NewControlService().getEnabledControlService(ctx, command.ServiceIdentifier)
+	if err != nil {
+		return err
+	}
+	if err := conn.identity.authorize(ctx, command.NodeID, serviceDef); err != nil {
+		return err
+	}
 	payload, err := marshalControlDispatchMessage(command)
 	if err != nil {
 		return err
@@ -114,37 +130,37 @@ func (h *ControlWebSocketHub) Dispatch(ctx context.Context, command *model.Contr
 		message := "websocket control command timeout"
 		return completeControlCommand(ctx, command, ControlCommandStatusTimeout, "timeout", &message, []byte("{}"), nil)
 	case response := <-responseCh:
-		return applyControlCommandResponse(ctx, command, response)
+		return applyControlCommandResponse(conn.identity.withContext(ctx), command, response)
 	}
 }
 
-func (h *ControlWebSocketHub) IsOnline(nodeID uint) bool {
-	return h.get(nodeID) != nil
+func (h *ControlWebSocketHub) IsOnline(bindingID uint) bool {
+	return h.get(bindingID) != nil
 }
 
 func (h *ControlWebSocketHub) register(conn *controlWebSocketConnection) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if old := h.connections[conn.nodeID]; old != nil {
+	if old := h.connections[conn.identity.bindingID]; old != nil {
 		_ = old.conn.Close()
 	}
-	h.connections[conn.nodeID] = conn
+	h.connections[conn.identity.bindingID] = conn
 }
 
-func (h *ControlWebSocketHub) unregister(nodeID uint, conn *controlWebSocketConnection) {
+func (h *ControlWebSocketHub) unregister(bindingID uint, conn *controlWebSocketConnection) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if h.connections[nodeID] == conn {
-		delete(h.connections, nodeID)
+	if h.connections[bindingID] == conn {
+		delete(h.connections, bindingID)
 	}
 }
 
-func (h *ControlWebSocketHub) get(nodeID uint) *controlWebSocketConnection {
+func (h *ControlWebSocketHub) get(bindingID uint) *controlWebSocketConnection {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.connections[nodeID]
+	return h.connections[bindingID]
 }
 
 func (c *controlWebSocketConnection) registerPending(commandID uint) chan ControlCommandResponse {
@@ -182,21 +198,19 @@ func (c *controlWebSocketConnection) write(payload []byte) error {
 	return c.conn.WriteMessage(websocket.TextMessage, payload)
 }
 
-func recordControlCommandResponse(ctx context.Context, response ControlCommandResponse) error {
-	var command model.ControlCommand
-	err := global.DB.WithContext(ctx).Where("id = ?", response.CommandID).First(&command).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
-	}
-	if err != nil {
-		return WrapInternal("get control command failed", err)
-	}
-	return applyControlCommandResponse(ctx, &command, response)
-}
-
 func applyControlCommandResponse(ctx context.Context, command *model.ControlCommand, response ControlCommandResponse) error {
+	if response.CommandID != command.ID {
+		return ErrForbidden("control command mismatch")
+	}
+	if err := authorizeControlResponse(ctx, command); err != nil {
+		return err
+	}
 	status, event, message := controlStatusFromResponse(response)
-	return completeControlCommand(ctx, command, status, event, message, response.Result, nil)
+	if err := completeControlCommand(ctx, command, status, event, message, response.Result, nil); err != nil {
+		return err
+	}
+	recordAuditLog(ctx, nil, "control_command", command.ID, "receipt", map[string]interface{}{"node_id": command.NodeID, "status": command.Status})
+	return nil
 }
 
 func controlStatusFromResponse(response ControlCommandResponse) (int, string, *string) {

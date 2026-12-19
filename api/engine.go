@@ -8,6 +8,7 @@ import (
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 
+	"nexus-core/domain/service"
 	"nexus-core/global"
 
 	_ "nexus-core/docs"
@@ -37,6 +38,7 @@ func NewServer() *gin.Engine {
 	})
 	// Gin's default recovery dumps headers, URLs and panic values.
 	r.Use(gin.RecoveryWithWriter(nil))
+	r.Use(authorizeRequests())
 	return r
 }
 
@@ -46,6 +48,10 @@ func RegisterDefaultRoutes() {
 	// health
 	WebEngine.GET("/health", func(c *gin.Context) {
 		Success(c, map[string]string{"status": "ok"})
+	})
+
+	WebEngine.GET("/admin/session", func(c *gin.Context) {
+		Success(c, gin.H{"control_enabled": service.ControlEnabled()})
 	})
 
 	// controllers

@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"nexus-core/cmd/internal/demoauth"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -37,7 +39,8 @@ type licenseData struct {
 }
 
 type registerResult struct {
-	NodeID uint `json:"node_id"`
+	NodeToken string `json:"node_token"`
+	NodeID    uint   `json:"node_id"`
 }
 
 type controlServiceData struct {
@@ -67,8 +70,9 @@ type shellResult struct {
 }
 
 type client struct {
-	baseURL string
-	http    *http.Client
+	nodeToken string
+	baseURL   string
+	http      *http.Client
 }
 
 func main() {
@@ -87,13 +91,13 @@ func main() {
 	argList := splitArgs(*args)
 	if err := run(c, *deviceCode, *httpListen, *command, argList); err != nil {
 		fmt.Printf("shell demo failed: %v\n", err)
-		return
+		os.Exit(1)
 	}
 	fmt.Println("shell demo completed")
 }
 
 func run(c client, deviceCode string, httpListen string, testCommand string, testArgs []string) error {
-	suffix := time.Now().Format("20060102150405")
+	suffix := fmt.Sprint(time.Now().UnixNano())
 	productName := "shell-demo-product-" + suffix
 	versionCode := "1.0.0"
 	identifier := "run_shell_" + suffix
@@ -139,6 +143,10 @@ func run(c client, deviceCode string, httpListen string, testCommand string, tes
 	})
 	if err != nil {
 		return fmt.Errorf("register node: %w", err)
+	}
+	c.nodeToken = register.NodeToken
+	if c.nodeToken == "" {
+		return fmt.Errorf("node credential unavailable, enable NEXUS_CONTROL_ENABLED for this isolated demo")
 	}
 	if _, err := postJSON[json.RawMessage](c, "/access/heartbeat", map[string]interface{}{
 		"device_code":  deviceCode,
@@ -374,6 +382,9 @@ func postJSON[T any](c client, path string, payload interface{}) (T, error) {
 		return zero, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if err := demoauth.Authorize(req, path, c.nodeToken); err != nil {
+		return zero, err
+	}
 	return doJSON[T](c, req)
 }
 

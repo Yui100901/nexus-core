@@ -33,6 +33,7 @@ func (ControlService) TableName() string {
 // NodeServiceCapability 记录某个节点实际支持的控制服务及其节点侧 Schema。
 type NodeServiceCapability struct {
 	BaseModel
+	BindingID         uint           `json:"-" gorm:"index;not null;default:0"`
 	NodeID            uint           `gorm:"uniqueIndex:idx_node_service_capability;index;not null"`
 	ServiceIdentifier string         `gorm:"uniqueIndex:idx_node_service_capability;type:varchar(100);not null"`
 	Schema            datatypes.JSON `gorm:"type:json"`                         // 节点侧字段 Schema
@@ -48,6 +49,7 @@ func (NodeServiceCapability) TableName() string {
 // ControlCommand 记录服务端对节点发起的一次控制调用。
 type ControlCommand struct {
 	BaseModel
+	BindingID         uint           `json:"-" gorm:"index;not null;default:0"`
 	NodeID            uint           `gorm:"index;not null"`
 	ServiceIdentifier string         `gorm:"type:varchar(100);index;not null"`
 	Payload           datatypes.JSON `gorm:"type:json"`                         // 服务端标准请求

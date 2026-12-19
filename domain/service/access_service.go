@@ -149,6 +149,13 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			HeartbeatInterval:  int(heartbeatInterval / time.Second),
 			BindingEstablished: bound,
 		}
+		if ControlEnabled() {
+			token, err := issueControlToken(tx, node.ID, license.ID, cmd.NodeToken)
+			if err != nil {
+				return err
+			}
+			result.NodeToken = token
+		}
 		recordAuditLog(ctx, tx, "node", node.ID, "register", map[string]interface{}{
 			"license_id": license.ID,
 			"product_id": productID,
@@ -174,21 +181,21 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 		return nil, ErrBadRequest("product version not supported")
 	}
 
-	node, err := confirmHeartbeat(ctx, deviceCode, productID, licenseKey)
+	binding, err := confirmHeartbeat(ctx, deviceCode, productID, licenseKey)
 	if err != nil {
 		return nil, err
 	}
 
 	// A confirmed heartbeat remains successful even if the optional command
 	// summary is temporarily unavailable. Retry the summary on the next beat.
-	pendingControl, err := getPendingControlSummary(ctx, node.ID)
+	pendingControl, err := getPendingControlSummary(ctx, binding.NodeID, binding.ID)
 	if err != nil {
-		log.Printf("pending control summary unavailable for node %d", node.ID)
+		log.Printf("pending control summary unavailable for node %d", binding.NodeID)
 	}
 	return &HeartbeatResult{Online: true, PendingControl: pendingControl}, nil
 }
 
-func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, licenseKey string) (*entity.Node, error) {
+func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, licenseKey string) (*model.NodeLicenseBinding, error) {
 	seatLifecycle.RLock()
 	defer seatLifecycle.RUnlock()
 
@@ -279,10 +286,13 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, li
 		}
 	}
 	monitor.GlobalMonitor.HeartBeat(seat.Key(), seatTimeout)
-	return node, nil
+	return &binding, nil
 }
 
-func getPendingControlSummary(ctx context.Context, nodeID uint) (*PendingControlSummary, error) {
+func getPendingControlSummary(ctx context.Context, nodeID, bindingID uint) (*PendingControlSummary, error) {
+	if !ControlEnabled() {
+		return &PendingControlSummary{CommandIDs: []uint{}}, nil
+	}
 	statuses := []int{
 		ControlCommandStatusPending,
 		ControlCommandStatusSent,
@@ -291,7 +301,7 @@ func getPendingControlSummary(ctx context.Context, nodeID uint) (*PendingControl
 
 	var count int64
 	if err := global.DB.WithContext(ctx).Model(&model.ControlCommand{}).
-		Where("node_id = ? AND status IN ?", nodeID, statuses).
+		Where("node_id = ? AND binding_id = ? AND status IN ?", nodeID, bindingID, statuses).
 		Count(&count).Error; err != nil {
 		return nil, WrapInternal("count pending control commands failed", err)
 	}
@@ -299,7 +309,7 @@ func getPendingControlSummary(ctx context.Context, nodeID uint) (*PendingControl
 	var commands []model.ControlCommand
 	if err := global.DB.WithContext(ctx).
 		Select("id").
-		Where("node_id = ? AND status IN ?", nodeID, statuses).
+		Where("node_id = ? AND binding_id = ? AND status IN ?", nodeID, bindingID, statuses).
 		Order("id DESC").
 		Limit(10).
 		Find(&commands).Error; err != nil {

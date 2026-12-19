@@ -1,3 +1,4 @@
+import { ref } from 'vue';
 import type {
   ApiResponse,
   AuditLog,
@@ -18,22 +19,73 @@ import type {
 const API_BASE_KEY = 'nexus-core-api-base';
 const DEFAULT_API_BASE = 'http://localhost:8080';
 
+function normalizeBase(value: string) {
+  const url = new URL(value.trim() || DEFAULT_API_BASE, window.location.origin);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('API 地址须使用 HTTP 或 HTTPS，不能包含凭据、查询参数或片段');
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
 export function getApiBase() {
-  return localStorage.getItem(API_BASE_KEY) || DEFAULT_API_BASE;
+  try {
+    return normalizeBase(localStorage.getItem(API_BASE_KEY) || DEFAULT_API_BASE);
+  } catch {
+    return DEFAULT_API_BASE;
+  }
 }
 
 // A page and all its pending callbacks belong to one environment. A change in
 // localStorage can invalidate the page, but must never retarget a request.
 export const activeApiBase = getApiBase();
 const requests = new AbortController();
+const ADMIN_SESSION_KEY = 'nexus-core-admin-session';
+export const adminReady = ref(false);
+export const controlEnabled = ref(false);
+let sessionVersion = 0;
+
+export function getAdminToken(): string {
+  try {
+    const stored = sessionStorage.getItem(ADMIN_SESSION_KEY);
+    if (!stored) return '';
+    const session = JSON.parse(stored);
+    if (session?.base === activeApiBase && typeof session.token === 'string') return session.token;
+  } catch {
+    // A corrupted or stale tab session must not be sent.
+  }
+  clearAdminToken();
+  return '';
+}
+
+export function clearAdminToken() {
+  sessionVersion++;
+  adminReady.value = false;
+  controlEnabled.value = false;
+  try {
+    sessionStorage.removeItem(ADMIN_SESSION_KEY);
+  } catch {
+    // A blocked storage API must not prevent logout or an environment reload.
+  }
+}
+
+export async function setAdminToken(value: string) {
+  const token = value.trim();
+  clearAdminToken();
+  if (!token) return;
+  const session = await request<{ control_enabled: boolean }>('/admin/session', {}, { role: 'verify', token });
+  if (typeof session.control_enabled !== 'boolean') throw new Error('无法验证管理员身份，请核对服务端版本');
+  sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify({ base: activeApiBase, token }));
+  controlEnabled.value = session.control_enabled;
+  adminReady.value = true;
+}
 
 export function invalidateApiClient() {
   requests.abort();
+  clearAdminToken();
 }
 
 export function setApiBase(value: string) {
-  const next = value.trim().replace(/\/+$/, '');
-  localStorage.setItem(API_BASE_KEY, next || DEFAULT_API_BASE);
+  localStorage.setItem(API_BASE_KEY, normalizeBase(value));
 }
 
 function withQuery(path: string, query?: Record<string, string | number | undefined | null>) {
@@ -48,24 +100,42 @@ function withQuery(path: string, query?: Record<string, string | number | undefi
   return text ? `${path}?${text}` : path;
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+type Credentials = { role: 'admin' | 'public' } | { role: 'verify' | 'node'; token: string };
+
+async function request<T>(path: string, options: RequestInit = {}, auth: Credentials = { role: 'admin' }): Promise<T> {
   if (activeApiBase !== getApiBase()) {
     throw new Error('API 地址已更改，请刷新页面');
   }
   requests.signal.throwIfAborted();
+  const version = sessionVersion;
   const headers = new Headers(options.headers);
+  if (auth.role === 'admin') {
+    const token = getAdminToken();
+    if (!adminReady.value || !token) throw new Error('请先验证管理员身份');
+    headers.set('Authorization', `Bearer ${token}`);
+  } else if (auth.role === 'node' || auth.role === 'verify') {
+    if (!auth.token.trim()) throw new Error('请输入令牌');
+    headers.set('Authorization', `Bearer ${auth.token.trim()}`);
+  }
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
   const response = await fetch(`${activeApiBase}${path}`, {
     ...options,
+    credentials: 'omit',
+    redirect: 'error',
     signal: requests.signal,
     headers,
   });
 
+  if (response.status === 401 && auth.role === 'admin' && version === sessionVersion) {
+    clearAdminToken();
+    throw new Error('管理员认证已失效，请重新登录');
+  }
   const text = await response.text();
   requests.signal.throwIfAborted();
+  if (auth.role !== 'public' && version !== sessionVersion) throw new Error('会话已变更');
   let payload: ApiResponse<T> | null = null;
   if (text) {
     try {
@@ -87,7 +157,7 @@ function jsonBody(data: unknown): RequestInit {
 }
 
 export const api = {
-  health: () => request<{ status: string }>('/health'),
+  health: () => request<{ status: string }>('/health', {}, { role: 'public' }),
 
   onlineSummary: () => request<OnlineSummary>('/monitor/online'),
   nodeHeartbeats: (query: { page?: number; page_size?: number }) =>
@@ -186,19 +256,19 @@ export const api = {
 
   listNodeCapabilities: (query: { node_id?: number; page?: number; page_size?: number }) =>
     request<NodeCapabilityData[]>(withQuery('/node-capabilities', query)),
-  reportNodeCapability: (data: { node_id: number; service_identifier: string; schema: unknown; protocol: string; endpoint?: string | null }) =>
-    request<NodeCapabilityData>('/node-capabilities', { method: 'POST', ...jsonBody(data) }),
+  reportNodeCapability: (data: { node_id: number; service_identifier: string; schema: unknown; protocol: string; endpoint?: string | null }, nodeToken: string) =>
+    request<NodeCapabilityData>('/node-capabilities', { method: 'POST', ...jsonBody(data) }, { role: 'node', token: nodeToken }),
 
   createControlCommand: (data: { node_id: number; service_identifier: string; payload: unknown }) =>
     request<ControlCommandData>('/control-commands', { method: 'POST', ...jsonBody(data) }),
   listControlCommands: (query: { node_id?: number; service_identifier?: string; status?: number; page?: number; page_size?: number }) =>
     request<ControlCommandData[]>(withQuery('/control-commands', query)),
   getControlCommand: (id: number) => request<ControlCommandData>(`/control-commands/${id}`),
-  completeControlCommand: (id: number, data: { status: string; result?: unknown; error_message?: string | null }) =>
-    request<ControlCommandData>(`/control-commands/${id}/complete`, { method: 'POST', ...jsonBody(data) }),
+  completeControlCommand: (id: number, data: { status: string; result?: unknown; error_message?: string | null }, nodeToken: string) =>
+    request<ControlCommandData>(`/control-commands/${id}/complete`, { method: 'POST', ...jsonBody(data) }, { role: 'node', token: nodeToken }),
 
   registerAccess: (data: { device_code: string; license_key: string; product_id: number; version_code: string }) =>
-    request<RegisterResult>('/access/register', { method: 'POST', ...jsonBody(data) }),
+    request<RegisterResult>('/access/register', { method: 'POST', ...jsonBody(data) }, { role: 'public' }),
   heartbeat: (data: { device_code: string; license_key: string; product_id: number; version_code: string }) =>
-    request<HeartbeatResult>('/access/heartbeat', { method: 'POST', ...jsonBody(data) }),
+    request<HeartbeatResult>('/access/heartbeat', { method: 'POST', ...jsonBody(data) }, { role: 'public' }),
 };

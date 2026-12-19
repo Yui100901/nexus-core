@@ -6,6 +6,7 @@ import (
 )
 
 type AccessCommand struct {
+	NodeToken   string `json:"-"`
 	DeviceCode  string
 	LicenseKey  string
 	ProductID   uint
@@ -13,6 +14,7 @@ type AccessCommand struct {
 }
 
 type RegisterResult struct {
+	NodeToken          string `json:"node_token,omitempty"`
 	NodeID             uint   `json:"node_id"`
 	LicenseID          uint   `json:"license_id"`
 	ProductID          uint   `json:"product_id"`

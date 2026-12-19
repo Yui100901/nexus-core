@@ -1,5 +1,5 @@
 ﻿<script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { onMounted, reactive, ref, watch } from 'vue';
 import { Cpu, Edit3, Play, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-vue-next';
 import { api } from '../api/client';
 import type { ControlCommandData, ControlServiceData, NodeCapabilityData } from '../api/types';
@@ -48,6 +48,8 @@ const serviceEdit = reactive({
   output_schema: '{}',
 });
 
+const capabilityToken = ref('');
+const receiptToken = ref('');
 const capabilityQuery = reactive({ node_id: undefined as number | undefined, page: 1, page_size: 20 });
 const capabilityForm = reactive({
   node_id: 1,
@@ -71,6 +73,29 @@ const commandForm = reactive({
 });
 const commandLookup = reactive({ id: 1 });
 const completeForm = reactive({ id: 1, status: 'success', result: '{\n  "ok": true\n}', error_message: '' });
+
+watch([activeTab, showCreateCapability, () => capabilityForm.node_id], () => { capabilityToken.value = ''; });
+watch([activeTab, () => completeForm.id], () => { receiptToken.value = ''; });
+
+function reportCapability() {
+  const token = capabilityToken.value;
+  capabilityToken.value = '';
+  return run(() => api.reportNodeCapability({
+    ...capabilityForm,
+    endpoint: capabilityForm.endpoint || null,
+    schema: parseJson(capabilityForm.schema),
+  }, token), loadCapabilities);
+}
+
+function completeCommand() {
+  const token = receiptToken.value;
+  receiptToken.value = '';
+  return run(() => api.completeControlCommand(completeForm.id, {
+    status: completeForm.status,
+    result: parseJson(completeForm.result),
+    error_message: completeForm.error_message || null,
+  }, token), loadCommands);
+}
 
 function parseJson(text: string) {
   return JSON.parse(text || '{}');
@@ -279,14 +304,9 @@ onMounted(() => {
         <button class="primary-button" type="button" @click="showCreateCapability = !showCreateCapability"><Plus :size="16" /> 上报能力</button>
       </div>
 
-      <form v-if="showCreateCapability" class="panel form-panel drawer-panel" @submit.prevent="run(() => api.reportNodeCapability({
-        node_id: capabilityForm.node_id,
-        service_identifier: capabilityForm.service_identifier,
-        protocol: capabilityForm.protocol,
-        endpoint: capabilityForm.endpoint || null,
-        schema: parseJson(capabilityForm.schema)
-      }), loadCapabilities)">
+      <form v-if="showCreateCapability" class="panel form-panel drawer-panel" @submit.prevent="reportCapability">
         <h2>新增或更新节点能力</h2>
+        <label>节点令牌<input v-model="capabilityToken" type="password" required autocomplete="off" /></label>
         <div class="grid three compact">
           <label>节点 ID<input v-model.number="capabilityForm.node_id" type="number" min="1" required /></label>
           <label>服务标识<input v-model="capabilityForm.service_identifier" required /></label>
@@ -390,8 +410,9 @@ onMounted(() => {
         </table>
       </section>
 
-      <form class="panel form-panel" @submit.prevent="run(() => api.completeControlCommand(completeForm.id, { status: completeForm.status, result: parseJson(completeForm.result), error_message: completeForm.error_message || null }), loadCommands)">
+      <form class="panel form-panel" @submit.prevent="completeCommand">
         <h2>异步回执</h2>
+        <label>节点令牌<input v-model="receiptToken" type="password" required autocomplete="off" /></label>
         <div class="grid three compact">
           <label>指令 ID<input v-model.number="completeForm.id" type="number" min="1" required /></label>
           <label>状态

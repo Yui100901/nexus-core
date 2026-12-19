@@ -143,6 +143,7 @@ func TestSeatFailedWriteAndRetry(t *testing.T) {
 }
 
 func TestSeatSummaryFailure(t *testing.T) {
+	t.Setenv("NEXUS_CONTROL_ENABLED", "true")
 	f := newFlowFixture(t, 2, 1, 24)
 	a := f.register(t, "a")
 	b := f.register(t, "b")

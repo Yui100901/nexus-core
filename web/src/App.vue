@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref } from 'vue';
-import { RouterLink, RouterView } from 'vue-router';
+import { RouterLink, RouterView, useRoute } from 'vue-router';
 import {
   Activity,
   Boxes,
@@ -13,12 +13,19 @@ import {
   RefreshCw,
   Save,
 } from 'lucide-vue-next';
-import { activeApiBase, getApiBase, invalidateApiClient, setApiBase, api } from './api/client';
+import {
+  activeApiBase, getApiBase, invalidateApiClient, setApiBase, api,
+  getAdminToken, setAdminToken, clearAdminToken, adminReady, controlEnabled,
+} from './api/client';
 import ToastHost from './components/ToastHost.vue';
 import { notifyError, notifySuccess } from './composables/useToast';
 
 const apiBase = ref(activeApiBase);
+const route = useRoute();
 const switching = ref(false);
+const loginToken = ref('');
+const verifying = ref(false);
+const loginError = ref('');
 const health = ref<'idle' | 'ok' | 'bad'>('idle');
 const healthMessage = ref('未检测');
 
@@ -51,11 +58,30 @@ onUnmounted(() => {
 function saveApiBase() {
   reloadIfChanged();
   if (switching.value) return;
-  setApiBase(apiBase.value);
+  try {
+    setApiBase(apiBase.value);
+  } catch {
+    notifyError('保存失败，请检查 API 地址和浏览器存储权限');
+    return;
+  }
   reloadIfChanged();
   if (!switching.value) {
     apiBase.value = activeApiBase;
     notifySuccess('API 地址已保存');
+  }
+}
+
+async function login(token: string) {
+  if (verifying.value || !token.trim()) return;
+  verifying.value = true;
+  loginError.value = '';
+  loginToken.value = '';
+  try {
+    await setAdminToken(token);
+  } catch {
+    loginError.value = '验证失败，请检查管理员令牌和 API 地址。';
+  } finally {
+    verifying.value = false;
   }
 }
 
@@ -72,6 +98,7 @@ async function checkHealth() {
 }
 
 checkHealth();
+void login(getAdminToken());
 </script>
 
 <template>
@@ -106,13 +133,34 @@ checkHealth();
             <RefreshCw :size="16" />
           </button>
         </div>
-        <div class="health-pill" :class="health">
-          <span></span>
-          {{ healthMessage }}
+        <div class="button-row">
+          <div class="health-pill" :class="health">
+            <span></span>
+            {{ healthMessage }}
+          </div>
+          <button v-if="adminReady" type="button" class="secondary-button" @click="clearAdminToken">退出管理</button>
         </div>
       </header>
 
-      <RouterView />
+      <section v-if="!adminReady && route.name !== 'access-lab'" class="page">
+        <form class="panel form-panel wide-form" @submit.prevent="login(loginToken)">
+          <h1>管理员登录</h1>
+          <p>确认目标服务为 {{ activeApiBase }}。令牌仅保存在当前标签页，切换服务后需重新登录。</p>
+          <label>管理员令牌
+            <input v-model="loginToken" type="password" required autocomplete="off" :disabled="verifying" />
+          </label>
+          <p v-if="apiBase !== activeApiBase" class="alert bad">请先保存 API 地址。</p>
+          <p v-if="loginError" class="alert bad" role="alert">{{ loginError }}</p>
+          <button class="primary-button" :disabled="verifying || !loginToken.trim() || apiBase !== activeApiBase" type="submit">
+            {{ verifying ? '正在验证…' : '登录' }}
+          </button>
+        </form>
+      </section>
+      <section v-else-if="route.name === 'control' && !controlEnabled" class="page">
+        <h1>节点控制未启用</h1>
+        <p>当前服务已关闭远程控制，其他管理功能仍然可用。</p>
+      </section>
+      <RouterView v-else />
     </main>
     <ToastHost />
   </div>

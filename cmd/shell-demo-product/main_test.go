@@ -99,6 +99,7 @@ func TestShellDemoDirCommandThroughServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	c.nodeToken = register.NodeToken
 	if _, err := postJSON[json.RawMessage](c, "/access/heartbeat", map[string]interface{}{
 		"device_code":  "shell-demo-dir-node",
 		"license_key":  license.LicenseKey,
@@ -154,6 +155,8 @@ func TestShellDemoDirCommandThroughServer(t *testing.T) {
 
 func startTestNexusServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	t.Setenv("NEXUS_ADMIN_TOKEN", "local-test-admin-token")
+	t.Setenv("NEXUS_CONTROL_ENABLED", "true")
 	gin.SetMode(gin.TestMode)
 
 	oldDB := global.DB

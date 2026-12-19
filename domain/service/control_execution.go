@@ -33,11 +33,21 @@ const (
 )
 
 func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNodeCapabilityCommand) (*NodeCapabilityData, error) {
-	if err := validateNodeCapabilityCommand(ctx, cmd); err != nil {
+	if err := validateNodeCapabilityCommand(cmd); err != nil {
+		return nil, err
+	}
+
+	serviceDef, err := s.getEnabledControlService(ctx, strings.TrimSpace(cmd.ServiceIdentifier))
+	if err != nil {
+		return nil, err
+	}
+	id := nodeFromContext(ctx)
+	if err := id.authorize(ctx, cmd.NodeID, serviceDef); err != nil {
 		return nil, err
 	}
 
 	capability := model.NodeServiceCapability{
+		BindingID:         id.bindingID,
 		NodeID:            cmd.NodeID,
 		ServiceIdentifier: strings.TrimSpace(cmd.ServiceIdentifier),
 		Schema:            normalizeJSON(cmd.Schema),
@@ -47,7 +57,7 @@ func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNod
 	}
 
 	var existing model.NodeServiceCapability
-	err := global.DB.WithContext(ctx).
+	err = global.DB.WithContext(ctx).
 		Where("node_id = ? AND service_identifier = ?", cmd.NodeID, capability.ServiceIdentifier).
 		First(&existing).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -57,18 +67,36 @@ func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNod
 		if err := global.DB.WithContext(ctx).Create(&capability).Error; err != nil {
 			return nil, WrapInternal("create node capability failed", err)
 		}
+		recordAuditLog(ctx, nil, "node_capability", capability.ID, "report", map[string]interface{}{"node_id": cmd.NodeID, "service": capability.ServiceIdentifier})
 		return toNodeCapabilityData(&capability), nil
 	}
 
-	if err := global.DB.WithContext(ctx).Model(&existing).Updates(map[string]interface{}{
+	// Only an unbound or legacy capability can be claimed by a different binding.
+	if existing.BindingID != 0 && existing.BindingID != id.bindingID {
+		var count int64
+		if err := global.DB.WithContext(ctx).Model(&model.NodeLicenseBinding{}).
+			Where("id = ? AND status = ?", existing.BindingID, entity.BindingStatusBound).Count(&count).Error; err != nil {
+			return nil, WrapInternal("get capability owner failed", err)
+		}
+		if count != 0 {
+			return nil, ErrForbidden("capability belongs to another binding")
+		}
+	}
+	update := global.DB.WithContext(ctx).Model(&existing).Where("binding_id = ?", existing.BindingID).Updates(map[string]interface{}{
+		"binding_id": id.bindingID,
 		"schema":     capability.Schema,
 		"protocol":   capability.Protocol,
 		"endpoint":   capability.Endpoint,
 		"status":     NodeCapabilityStatusEnabled,
 		"updated_at": time.Now(),
-	}).Error; err != nil {
-		return nil, WrapInternal("update node capability failed", err)
+	})
+	if update.Error != nil {
+		return nil, WrapInternal("update node capability failed", update.Error)
 	}
+	if update.RowsAffected == 0 {
+		return nil, ErrConflict("capability binding changed")
+	}
+	recordAuditLog(ctx, nil, "node_capability", existing.ID, "report", map[string]interface{}{"node_id": cmd.NodeID, "service": capability.ServiceIdentifier})
 	existing.Schema = capability.Schema
 	existing.Protocol = capability.Protocol
 	existing.Endpoint = capability.Endpoint
@@ -104,6 +132,9 @@ func (s *ControlService) ListNodeCapabilitiesPage(ctx context.Context, cmd ListN
 }
 
 func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateControlCommand) (*ControlCommandData, error) {
+	if !ControlEnabled() {
+		return nil, ErrForbidden("remote control is disabled")
+	}
 	if cmd.NodeID == 0 {
 		return nil, ErrBadRequest("node_id is required")
 	}
@@ -114,17 +145,6 @@ func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateCon
 		return nil, ErrBadRequest("payload must be valid json")
 	}
 
-	node, err := GetNodeEntityByID(ctx, global.DB.WithContext(ctx), cmd.NodeID)
-	if err != nil {
-		return nil, WrapInternal("get node failed", err)
-	}
-	if node == nil {
-		return nil, ErrNotFound("node not found")
-	}
-	if !node.IsValid() {
-		return nil, ErrForbidden("invalid node")
-	}
-
 	serviceDef, err := s.getEnabledControlService(ctx, strings.TrimSpace(cmd.ServiceIdentifier))
 	if err != nil {
 		return nil, err
@@ -133,10 +153,10 @@ func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateCon
 	if err != nil {
 		return nil, err
 	}
-	if err := validateControlNodeOnline(ctx, cmd.NodeID, capability.Protocol); err != nil {
+	if err := validateControlBinding(ctx, cmd.NodeID, capability.BindingID, "", serviceDef); err != nil {
 		return nil, err
 	}
-	if err := validateNodeHasValidBindingForControl(ctx, cmd.NodeID, serviceDef); err != nil {
+	if err := validateControlNodeOnline(ctx, cmd.NodeID, capability.BindingID, capability.Protocol); err != nil {
 		return nil, err
 	}
 
@@ -146,6 +166,7 @@ func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateCon
 	}
 
 	command := &model.ControlCommand{
+		BindingID:         capability.BindingID,
 		NodeID:            cmd.NodeID,
 		ServiceIdentifier: serviceDef.Identifier,
 		Payload:           normalizeJSON(cmd.Payload),
@@ -155,16 +176,25 @@ func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateCon
 	if err := global.DB.WithContext(ctx).Create(command).Error; err != nil {
 		return nil, WrapInternal("create control command failed", err)
 	}
+	recordAuditLog(ctx, nil, "control_command", command.ID, "create", map[string]interface{}{"node_id": command.NodeID, "service": command.ServiceIdentifier})
 	_ = createControlCommandLog(ctx, command.ID, command.NodeID, "created", command.Status, nil, nil)
 
 	if err := s.dispatchControlCommand(ctx, command, capability); err != nil {
 		message := err.Error()
 		now := time.Now()
-		_ = global.DB.WithContext(ctx).Model(command).Updates(map[string]interface{}{
-			"status":        ControlCommandStatusFailed,
-			"error_message": &message,
-			"completed_at":  &now,
-		}).Error
+		update := global.DB.WithContext(ctx).Model(command).
+			Where("binding_id = ? AND status IN ?", command.BindingID, []int{ControlCommandStatusPending, ControlCommandStatusSent}).
+			Updates(map[string]interface{}{
+				"status":        ControlCommandStatusFailed,
+				"error_message": &message,
+				"completed_at":  &now,
+			})
+		if update.Error != nil {
+			return nil, WrapInternal("update dispatch failure failed", update.Error)
+		}
+		if update.RowsAffected == 0 {
+			return s.GetControlCommandByID(ctx, command.ID)
+		}
 		command.Status = ControlCommandStatusFailed
 		command.ErrorMessage = &message
 		command.CompletedAt = &now
@@ -270,7 +300,7 @@ func (s *ControlService) getEnabledNodeCapability(ctx context.Context, nodeID ui
 	return &capability, nil
 }
 
-func validateNodeCapabilityCommand(ctx context.Context, cmd ReportNodeCapabilityCommand) error {
+func validateNodeCapabilityCommand(cmd ReportNodeCapabilityCommand) error {
 	if cmd.NodeID == 0 {
 		return ErrBadRequest("node_id is required")
 	}
@@ -293,26 +323,6 @@ func validateNodeCapabilityCommand(ctx context.Context, cmd ReportNodeCapability
 			return ErrBadRequest("endpoint topic is required for mqtt protocol")
 		}
 	}
-	node, err := GetNodeEntityByID(ctx, global.DB.WithContext(ctx), cmd.NodeID)
-	if err != nil {
-		return WrapInternal("get node failed", err)
-	}
-	if node == nil {
-		return ErrNotFound("node not found")
-	}
-	if !node.IsValid() {
-		return ErrForbidden("invalid node")
-	}
-	var serviceDef model.ControlService
-	err = global.DB.WithContext(ctx).
-		Where("identifier = ? AND status = ?", strings.TrimSpace(cmd.ServiceIdentifier), ControlServiceStatusEnabled).
-		First(&serviceDef).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrNotFound("control service not found")
-	}
-	if err != nil {
-		return WrapInternal("get control service failed", err)
-	}
 	return nil
 }
 
@@ -323,34 +333,6 @@ func isSupportedControlProtocol(protocol string) bool {
 	default:
 		return false
 	}
-}
-
-func validateNodeHasValidBindingForControl(ctx context.Context, nodeID uint, serviceDef *model.ControlService) error {
-	if serviceDef.ProductID == nil {
-		return nil
-	}
-
-	var bindings []model.NodeLicenseBinding
-	if err := global.DB.WithContext(ctx).
-		Where("node_id = ? AND product_id = ? AND status = ?", nodeID, *serviceDef.ProductID, entity.BindingStatusBound).
-		Find(&bindings).Error; err != nil {
-		return WrapInternal("get node bindings failed", err)
-	}
-
-	for _, binding := range bindings {
-		license, err := GetLicenseEntityByID(ctx, global.DB.WithContext(ctx), binding.LicenseID)
-		if err != nil {
-			return WrapInternal("get license failed", err)
-		}
-		if license != nil && license.CalculateStatus(time.Now()) == entity.StatusActive {
-			if err := validateLicenseControlServiceScope(ctx, license.ID, serviceDef.Identifier); err != nil {
-				return err
-			}
-			return nil
-		}
-	}
-
-	return ErrForbidden("node has no valid license for control service")
 }
 
 func validateLicenseControlServiceScope(ctx context.Context, licenseID uint, serviceIdentifier string) error {
@@ -376,8 +358,8 @@ func validateLicenseControlServiceScope(ctx context.Context, licenseID uint, ser
 	return nil
 }
 
-func validateControlNodeOnline(ctx context.Context, nodeID uint, protocol string) error {
-	if protocol == "websocket" && DefaultControlWebSocketHub.IsOnline(nodeID) {
+func validateControlNodeOnline(ctx context.Context, nodeID, bindingID uint, protocol string) error {
+	if protocol == "websocket" && DefaultControlWebSocketHub.IsOnline(bindingID) {
 		return nil
 	}
 
@@ -409,6 +391,13 @@ func (s *ControlService) dispatchControlCommand(ctx context.Context, command *mo
 	}
 	var lastErr error
 	for i := 0; i < attempts; i++ {
+		serviceDef, err := s.getEnabledControlService(ctx, command.ServiceIdentifier)
+		if err != nil {
+			return err
+		}
+		if err := validateControlBinding(ctx, command.NodeID, command.BindingID, "", serviceDef); err != nil {
+			return err
+		}
 		if i > 0 {
 			_ = createControlCommandLog(ctx, command.ID, command.NodeID, "retry", command.Status, nil, mustMarshalJSON(map[string]interface{}{
 				"attempt": i + 1,
@@ -424,8 +413,8 @@ func (s *ControlService) dispatchControlCommand(ctx context.Context, command *mo
 		default:
 			return ErrBadRequest("invalid protocol")
 		}
-		if lastErr == nil {
-			return nil
+		if lastErr == nil || ErrorKindOf(lastErr) == ErrorKindConflict || ErrorKindOf(lastErr) == ErrorKindForbidden {
+			return lastErr
 		}
 	}
 	return lastErr
@@ -504,11 +493,17 @@ func createControlCommandLog(ctx context.Context, commandID uint, nodeID uint, e
 
 func markControlCommandSent(ctx context.Context, command *model.ControlCommand) error {
 	now := time.Now()
-	if err := global.DB.WithContext(ctx).Model(command).Updates(map[string]interface{}{
-		"status":  ControlCommandStatusSent,
-		"sent_at": &now,
-	}).Error; err != nil {
-		return WrapInternal("mark command sent failed", err)
+	update := global.DB.WithContext(ctx).Model(command).
+		Where("binding_id = ? AND status IN ?", command.BindingID, []int{ControlCommandStatusPending, ControlCommandStatusSent}).
+		Updates(map[string]interface{}{
+			"status":  ControlCommandStatusSent,
+			"sent_at": &now,
+		})
+	if update.Error != nil {
+		return WrapInternal("mark command sent failed", update.Error)
+	}
+	if update.RowsAffected == 0 {
+		return ErrConflict("control command is no longer pending")
 	}
 	command.Status = ControlCommandStatusSent
 	command.SentAt = &now
@@ -539,13 +534,19 @@ func completeControlCommand(ctx context.Context, command *model.ControlCommand, 
 		data = converted
 	}
 
-	if err := global.DB.WithContext(ctx).Model(command).Updates(map[string]interface{}{
-		"status":        status,
-		"result":        datatypes.JSON(data),
-		"error_message": message,
-		"completed_at":  completedAt,
-	}).Error; err != nil {
-		return WrapInternal("update control command result failed", err)
+	update := global.DB.WithContext(ctx).Model(command).
+		Where("binding_id = ? AND status IN ?", command.BindingID, []int{ControlCommandStatusSent, ControlCommandStatusRunning}).
+		Updates(map[string]interface{}{
+			"status":        status,
+			"result":        datatypes.JSON(data),
+			"error_message": message,
+			"completed_at":  completedAt,
+		})
+	if update.Error != nil {
+		return WrapInternal("update control command result failed", update.Error)
+	}
+	if update.RowsAffected == 0 {
+		return ErrConflict("control command no longer accepts receipts")
 	}
 
 	command.Status = status

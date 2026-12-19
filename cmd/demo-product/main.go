@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"nexus-core/cmd/internal/demoauth"
+	"os"
 	"strings"
 	"time"
 )
@@ -55,8 +57,9 @@ type heartbeatResult struct {
 }
 
 type client struct {
-	baseURL string
-	http    *http.Client
+	nodeToken string
+	baseURL   string
+	http      *http.Client
 }
 
 func main() {
@@ -73,7 +76,7 @@ func main() {
 
 	name := strings.TrimSpace(*productName)
 	if name == "" {
-		name = fmt.Sprintf("demo-product-%s", time.Now().Format("20060102-150405"))
+		name = fmt.Sprintf("demo-product-%s", time.Now().Format("20060102-150405.000000000"))
 	}
 
 	c := client{
@@ -85,7 +88,7 @@ func main() {
 
 	if err := c.run(name, *versionCode, *deviceCode, *heartbeatCount, *heartbeatInterval, *maxNodes, *maxConcurrent, *validityHours); err != nil {
 		fmt.Printf("demo failed: %v\n", err)
-		return
+		os.Exit(1)
 	}
 
 	fmt.Println("demo completed")
@@ -175,6 +178,9 @@ func postJSON[T any](c client, path string, payload interface{}) (T, error) {
 		return zero, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if err := demoauth.Authorize(req, path, c.nodeToken); err != nil {
+		return zero, err
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {

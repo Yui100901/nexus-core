@@ -290,6 +290,7 @@ func doJSONRaw(router http.Handler, method string, path string, payload interfac
 	}
 
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

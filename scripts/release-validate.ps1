@@ -8,8 +8,9 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $TempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nexus-release-validate-" + [System.Guid]::NewGuid().ToString("N"))
-$ConfigPath = Join-Path $RepoRoot "config-dev.yml"
-$ConfigBackup = $null
+$ConfigPath = Join-Path $TempRoot "config-dev.yml"
+$OriginalToken = $env:NEXUS_ADMIN_TOKEN
+$OriginalControl = $env:NEXUS_CONTROL_ENABLED
 $ServerProcess = $null
 $BaseUrl = "http://127.0.0.1:$Port"
 
@@ -51,7 +52,11 @@ function Invoke-JsonPost {
     )
 
     $json = $Body | ConvertTo-Json -Depth 20
-    $response = Invoke-RestMethod -Method Post -Uri "$BaseUrl$Path" -ContentType "application/json" -Body $json
+    $headers = @{}
+    if (-not $Path.StartsWith("/access/")) {
+        $headers["Authorization"] = "Bearer $env:NEXUS_ADMIN_TOKEN"
+    }
+    $response = Invoke-RestMethod -Headers $headers -Method Post -Uri "$BaseUrl$Path" -ContentType "application/json" -Body $json
     if ($response.code -lt 200 -or $response.code -ge 300) {
         throw "POST $Path failed: code=$($response.code) message=$($response.message)"
     }
@@ -98,7 +103,7 @@ function Start-Server {
     $stdout = Join-Path $TempRoot "server.out.log"
     $stderr = Join-Path $TempRoot "server.err.log"
     $script:ServerProcess = Start-Process -FilePath $BinaryPath `
-        -WorkingDirectory $RepoRoot `
+        -WorkingDirectory $TempRoot `
         -WindowStyle Hidden `
         -RedirectStandardOutput $stdout `
         -RedirectStandardError $stderr `
@@ -109,8 +114,8 @@ function Start-Server {
 try {
     Set-Location $RepoRoot
     New-Item -ItemType Directory -Path $TempRoot | Out-Null
-    $ConfigBackup = Join-Path $TempRoot "config-dev.yml.bak"
-    Copy-Item -LiteralPath $ConfigPath -Destination $ConfigBackup -Force
+    $env:NEXUS_ADMIN_TOKEN = $null
+    $env:NEXUS_CONTROL_ENABLED = $null
 
     Write-Step "Go tests"
     Invoke-Checked "go" @("test", "-count=1", "./...")
@@ -126,6 +131,9 @@ try {
     Invoke-Checked "go" @("build", "./cmd/demo-product", "./cmd/protocol-demo-product")
 
     Write-Step "Start temporary SQLite server"
+    $env:NEXUS_ADMIN_TOKEN = [System.Guid]::NewGuid().ToString("N")
+    $env:NEXUS_CONTROL_ENABLED = "true"
+    $adminHeaders = @{ Authorization = "Bearer $env:NEXUS_ADMIN_TOKEN" }
     $dbPath = (Join-Path $TempRoot "release-validate.db").Replace("\", "/")
     $mqttClientID = "nexus-core-release-validate-" + [System.Guid]::NewGuid().ToString("N")
     $config = @"
@@ -158,11 +166,11 @@ control:
     Start-Server $serverBin
 
     Write-Step "Swagger UI smoke check"
-    $swagger = Invoke-WebRequest -Method Get -Uri "$BaseUrl/swagger/index.html" -UseBasicParsing
+    $swagger = Invoke-WebRequest -Headers $adminHeaders -Method Get -Uri "$BaseUrl/swagger/index.html" -UseBasicParsing
     if ($swagger.StatusCode -ne 200 -or $swagger.Content -notmatch "Swagger UI") {
         throw "Swagger UI smoke check failed"
     }
-    $swaggerDoc = Invoke-WebRequest -Method Get -Uri "$BaseUrl/swagger/doc.json" -UseBasicParsing
+    $swaggerDoc = Invoke-WebRequest -Headers $adminHeaders -Method Get -Uri "$BaseUrl/swagger/doc.json" -UseBasicParsing
     if ($swaggerDoc.Content -notmatch "Nexus Core API" -or $swaggerDoc.Content -notmatch "/access/register") {
         throw "Swagger doc content check failed"
     }
@@ -238,9 +246,8 @@ control:
     Write-Host "release validation passed"
 } finally {
     Stop-Server
-    if ($ConfigBackup -and (Test-Path -LiteralPath $ConfigBackup)) {
-        Copy-Item -LiteralPath $ConfigBackup -Destination $ConfigPath -Force
-    }
+    $env:NEXUS_ADMIN_TOKEN = $OriginalToken
+    $env:NEXUS_CONTROL_ENABLED = $OriginalControl
     if (Test-Path -LiteralPath $TempRoot) {
         Remove-Item -LiteralPath $TempRoot -Recurse -Force
     }

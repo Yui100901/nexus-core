@@ -1,0 +1,159 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"nexus-core/domain/entity"
+	"nexus-core/global"
+	"nexus-core/persistence/model"
+
+	"gorm.io/gorm"
+)
+
+const NodeTokenPrefix = "node_"
+
+func ControlEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("NEXUS_CONTROL_ENABLED")), "true")
+}
+
+func controlTokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// Register rotates only this binding's credential. Never persist the bearer.
+func issueControlToken(tx *gorm.DB, nodeID, licenseID uint, previous string) (string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", WrapInternal("generate node credential failed", err)
+	}
+	token := NodeTokenPrefix + base64.RawURLEncoding.EncodeToString(buf[:])
+	// Replaying a shared license and device code must not disclose or reset
+	// the device's credential. Claim a legacy binding once or rotate by proof.
+	res := tx.Model(&model.NodeLicenseBinding{}).
+		Where("node_id = ? AND license_id = ? AND status = ?", nodeID, licenseID, entity.BindingStatusBound).
+		Where("control_token_hash IS NULL OR control_token_hash = '' OR control_token_hash = ?", controlTokenHash(previous)).
+		Update("control_token_hash", controlTokenHash(token))
+	if res.Error != nil {
+		return "", WrapInternal("store node credential failed", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return "", nil
+	}
+	return token, nil
+}
+
+type nodeIdentityKey struct{}
+type nodeIdentity struct {
+	nodeID    uint
+	bindingID uint
+	digest    string
+}
+
+// AuthenticateNode only establishes identity. Re-check live authorization at
+// each use, including after a long-running WebSocket handshake.
+func AuthenticateNode(ctx context.Context, token string) (context.Context, error) {
+	if !ControlEnabled() || !strings.HasPrefix(token, NodeTokenPrefix) {
+		return nil, ErrForbidden("node identity required")
+	}
+	digest := controlTokenHash(token)
+	var b model.NodeLicenseBinding
+	err := global.DB.WithContext(ctx).Select("id", "node_id").
+		Where("control_token_hash = ? AND status = ?", digest, entity.BindingStatusBound).
+		First(&b).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrForbidden("invalid node credential")
+	}
+	if err != nil {
+		return nil, WrapInternal("verify node identity failed", err)
+	}
+	id := nodeIdentity{nodeID: b.NodeID, bindingID: b.ID, digest: digest}
+	return id.withContext(ctx), nil
+}
+
+func (id nodeIdentity) withContext(ctx context.Context) context.Context {
+	ctx = WithAuditOperator(ctx, fmt.Sprintf("node:%d", id.nodeID))
+	return context.WithValue(ctx, nodeIdentityKey{}, id)
+}
+
+func nodeFromContext(ctx context.Context) nodeIdentity {
+	id, _ := ctx.Value(nodeIdentityKey{}).(nodeIdentity)
+	return id
+}
+
+// Keep the exact credential's binding, even when this device has other licenses.
+// A nil service is used only while establishing the transport.
+func (id nodeIdentity) authorize(ctx context.Context, nodeID uint, serviceDef *model.ControlService) error {
+	if id.nodeID != nodeID || id.digest == "" {
+		return ErrForbidden("node identity mismatch")
+	}
+	return validateControlBinding(ctx, nodeID, id.bindingID, id.digest, serviceDef)
+}
+
+func validateControlBinding(ctx context.Context, nodeID, bindingID uint, digest string, serviceDef *model.ControlService) error {
+	if !ControlEnabled() || nodeID == 0 || bindingID == 0 {
+		return ErrForbidden("valid control binding required")
+	}
+	var binding model.NodeLicenseBinding
+	db := global.DB.WithContext(ctx)
+	query := db.Where("id = ? AND node_id = ? AND status = ? AND control_token_hash <> ''", bindingID, nodeID, entity.BindingStatusBound)
+	if digest != "" {
+		query = query.Where("control_token_hash = ?", digest)
+	}
+	if err := query.First(&binding).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrForbidden("node binding is no longer valid")
+		}
+		return WrapInternal("get control binding failed", err)
+	}
+	node, err := GetNodeEntityByID(ctx, db, nodeID)
+	if err != nil {
+		return WrapInternal("get node failed", err)
+	}
+	if node == nil || !node.IsValid() {
+		return ErrForbidden("invalid node")
+	}
+	var license model.License
+	if err := db.Where("id = ? AND product_id = ?", binding.LicenseID, binding.ProductID).First(&license).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrForbidden("invalid control license")
+		}
+		return WrapInternal("get control license failed", err)
+	}
+	if !ToEntityLicense(&license).IsActive() {
+		return ErrForbidden("inactive control license")
+	}
+	if serviceDef == nil {
+		return nil
+	}
+	if serviceDef.ProductID != nil && *serviceDef.ProductID != binding.ProductID {
+		return ErrForbidden("control product mismatch")
+	}
+	return validateLicenseControlServiceScope(ctx, license.ID, serviceDef.Identifier)
+}
+
+func authorizeControlResponse(ctx context.Context, command *model.ControlCommand) error {
+	id := nodeFromContext(ctx)
+	if command.BindingID != id.bindingID || command.NodeID != id.nodeID {
+		return ErrForbidden("control command belongs to another binding")
+	}
+	serviceDef, err := NewControlService().getEnabledControlService(ctx, command.ServiceIdentifier)
+	if err != nil {
+		return err
+	}
+	if err := id.authorize(ctx, command.NodeID, serviceDef); err != nil {
+		return err
+	}
+	if command.Status != ControlCommandStatusSent && command.Status != ControlCommandStatusRunning {
+		return ErrConflict("control command no longer accepts receipts")
+	}
+	return nil
+}
