@@ -440,6 +440,8 @@ go run ./cmd/shell-demo-product \
 
 ## 发布验证
 
+[持续回归](docs/regression.md)在 PR 和 main 推送时检查服务端、管理台及标准 MQTT Broker。
+
 发布前可以执行一键验证脚本：
 
 ```powershell
