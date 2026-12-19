@@ -1,4 +1,4 @@
-"""Offline regression for API environment, credentials and node selection.
+"""Offline regression for API environment, credentials, licenses, nodes and products.
 
 From web/, run npm run build, then python tests/management.py.
 Requires Python Playwright with Chromium (or pass --chromium PATH).
@@ -31,7 +31,7 @@ async def mock_page(ctx, page, handler, control=True):
         req = route.request
         url = urlsplit(req.url)
         if url.netloc == 'localhost:5173':
-            if url.path in ('/licenses', '/nodes', '/access-lab', '/control'):
+            if url.path in ('/licenses', '/nodes', '/access-lab', '/control', '/products'):
                 return await route.fulfill(path=DIST / 'index.html')
             file = (DIST / url.path[1:]).resolve()
             if url.path.startswith('/assets/') and DIST in file.parents and file.is_file():
@@ -166,6 +166,178 @@ async def check_license_patch(ctx):
             await button(dialog, '保存修改').click()
         await expect(dialog).to_have_count(0)
     assert changes == [{'remark': 'only this note'}, {'max_concurrent': 0}]
+
+
+async def check_release_plan(ctx):
+    writes = []
+    product = {'id': 10, 'name': 'Product A', 'status': 1, 'versions': []}
+
+    async def handler(req, url):
+        if url.path == '/health':
+            return {'status': 'ok'}
+        if url.path == '/products':
+            return [product]
+        body = req.post_data_json
+        writes.append((url.path, body))
+        if url.path == '/products/versions':
+            version = {**body, 'id': len(product['versions']) + 1,
+                       'status': 1 if body['release_method'] == 0 else 0}
+            product['versions'].append(version)
+            return version
+        if url.path == '/products/versions/release':
+            version = product['versions'][body['version_id'] - 1]
+            version['release_date'] = body.get('release_date')
+            version['status'] = 0 if version['release_date'] else 1
+            return version['id']
+        return {}
+
+    p = await mock_page(ctx, '/products', handler)
+    await login(p)
+    modal = p.locator('form.modal-panel')
+    method = modal.get_by_label('发布方式')
+    when = modal.locator('input[type=datetime-local]')
+    future = '2097-04-10T09:30'
+    utc = '2097-04-10T01:30:00.000Z'
+
+    async def start_version(code):
+        await button(p, '新增版本').first.click()
+        await modal.get_by_label('版本号').fill(code)
+        await method.select_option('1')
+        await expect(when).to_have_value('')
+        await when.fill(future)
+
+    async def save(code, mode):
+        await button(modal, '创建版本').click()
+        await expect(modal).to_have_count(0)
+        expected = {'product_id': 10, 'version_code': code, 'description': None,
+                    'release_method': mode}
+        if mode == 1:
+            expected['release_date'] = utc
+        assert writes[-1] == ('/products/versions', expected)
+
+    await start_version('1.0.0')
+    await method.select_option('2')
+    await expect(when).to_have_count(0)
+    await method.select_option('1')
+    await expect(when).to_have_value('')
+    await button(modal, '创建版本').click()
+    await expect(modal).to_be_visible()
+    await when.fill('2000-01-01T00:00')
+    await button(modal, '创建版本').click()
+    await expect(p.get_by_text('请选择有效的未来发布时间')).to_be_visible()
+    assert writes == []
+    await when.fill(future)
+    await method.select_option('2')
+    await save('1.0.0', 2)
+    await p.reload()
+    await p.get_by_title('展开版本').click()
+    pending = p.locator('.nested-table tr').filter(has_text='1.0.0')
+    await expect(pending).to_contain_text('未发布')
+    await expect(pending.locator('td').nth(3)).to_have_text('-')
+    await button(pending, '定时').click()
+    await expect(when).to_have_value('')
+    await when.fill(future)
+    await button(modal, '保存').click()
+    await expect(modal).to_have_count(0)
+    assert writes[-1] == ('/products/versions/release', {
+        'product_id': 10, 'version_id': 1, 'release_date': utc,
+    })
+    await button(pending, '定时').click()
+    await expect(when).to_have_value(future)
+    await button(modal, '取消').click()
+    await button(pending, '发布').click()
+    await expect(button(pending, '发布')).to_be_disabled()
+    assert writes[-1] == ('/products/versions/release', {'product_id': 10, 'version_id': 1})
+    await start_version('1.1.0')
+    await method.select_option('0')
+    await save('1.1.0', 0)
+    await start_version('1.2.0')
+    await save('1.2.0', 1)
+    assert len(writes) == 5
+
+
+async def check_product_status(ctx):
+    products = [{'id': 11, 'name': 'Product A', 'status': 1},
+                {'id': 22, 'name': 'Product B', 'status': 1}]
+    patches = []
+    rejected = False
+
+    async def handler(req, url):
+        if url.path == '/health':
+            return {'status': 'ok'}
+        if req.method == 'PATCH':
+            patches.append((url.path, req.post_data_json))
+            if rejected:
+                return 403
+            products[0].update(req.post_data_json)
+            return products[0]
+        if url.path == '/products':
+            status = parse_qs(url.query).get('status', [''])[0]
+            return [item for item in products if not status or str(item['status']) == status]
+        return {}
+
+    p = await mock_page(ctx, '/products', handler)
+    await login(p)
+    modal = p.locator('form.modal-panel')
+    row = p.locator('tbody tr').filter(has_text='Product A')
+    other = p.locator('tbody tr').filter(has_text='Product B')
+    status = modal.get_by_label('产品状态')
+    confirm = p.get_by_role('dialog')
+
+    async def select_status(before, after, message):
+        await button(row, '编辑').click()
+        await expect(status).to_have_value(str(before))
+        await status.select_option(str(after))
+        await expect(modal.get_by_role('status')).to_contain_text(message)
+        await button(modal, '保存').click()
+        await expect(confirm).to_contain_text('Product A')
+        await expect(confirm).to_contain_text(message)
+
+    async def filter_status(label):
+        await p.locator('.filters select').select_option(label=label)
+        async with p.expect_response(lambda r: r.url.startswith(BASE + '/products?')):
+            await button(p, '筛选').click()
+
+    await select_status(1, 2, '立即释放')
+    await button(confirm, '取消').click()
+    await expect(status).to_have_value('2')
+    assert patches == []
+    await button(modal, '保存').click()
+    await button(confirm, '确认禁用').click()
+    await expect(row).to_contain_text('禁用')
+    await expect(other).to_contain_text('启用')
+    await filter_status('禁用')
+    await expect(other).to_have_count(0)
+    await select_status(2, 1, '最低版本')
+    await button(confirm, '确认启用').click()
+    await expect(row).to_have_count(0)
+    await filter_status('启用')
+    await expect(row).to_contain_text('启用')
+
+    await select_status(1, 3, '无过渡期')
+    rejected = True
+    async with p.expect_response(lambda r: r.status == 403):
+        await button(confirm, '确认废弃').click()
+    await expect(status).to_be_enabled()
+    await expect(row).to_contain_text('启用')
+    rejected = False
+    await button(modal, '保存').click()
+    await button(confirm, '确认废弃').click()
+    await expect(row).to_have_count(0)
+    await filter_status('废弃')
+    await select_status(3, 1, '已吊销或过期')
+    await button(confirm, '确认启用').click()
+    await expect(row).to_have_count(0)
+    await filter_status('全部')
+    await expect(row).to_contain_text('启用')
+    await expect(other).to_contain_text('启用')
+    await button(row, '编辑').click()
+    await modal.get_by_label('描述').fill('safe edit')
+    await button(modal, '保存').click()
+    await expect(row).to_contain_text('safe edit')
+    assert patches == [('/products/11', {'status': value}) for value in (2, 1, 3, 3, 1)] + [
+        ('/products/11', {'description': 'safe edit'}),
+    ]
 
 
 async def check_nodes(ctx):
@@ -420,8 +592,9 @@ async def main():
     args = parser.parse_args()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium)
-        for test in (check_environment, check_license_patch, check_nodes, check_node_status, check_auth, check_device_credentials):
-            ctx = await browser.new_context(offline=True, service_workers='block',
+        for test in (check_environment, check_license_patch, check_nodes, check_node_status,
+                     check_auth, check_device_credentials, check_release_plan, check_product_status):
+            ctx = await browser.new_context(offline=True, service_workers='block', timezone_id='Asia/Shanghai',
                                             viewport={'width': 1600, 'height': 1100})
             ctx.set_default_timeout(5000)
             try:

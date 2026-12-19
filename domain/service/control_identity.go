@@ -128,6 +128,16 @@ func validateControlBinding(ctx context.Context, nodeID, bindingID uint, digest 
 		}
 		return WrapInternal("get control license failed", err)
 	}
+	product, err := productRepo.GetByID(ctx, db, binding.ProductID)
+	if err != nil {
+		return WrapInternal("get control product failed", err)
+	}
+	if product == nil {
+		return ErrForbidden("invalid control product")
+	}
+	if err := requireEnabledProduct(entity.ProductStatus(product.Status)); err != nil {
+		return err
+	}
 	if !ToEntityLicense(&license).IsActive() {
 		return ErrForbidden("inactive control license")
 	}

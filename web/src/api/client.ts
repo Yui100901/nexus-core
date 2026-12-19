@@ -13,8 +13,10 @@ import type {
   NodeHeartbeat,
   OnlineSummary,
   ProductData,
+  ProductStatus,
   ProductVersionData,
   RegisterResult,
+  ReleasePlan,
 } from './types';
 
 const API_BASE_KEY = 'nexus-core-api-base';
@@ -168,20 +170,18 @@ export const api = {
 
   createProduct: (data: { name: string; description?: string | null }) =>
     request<ProductData>('/products', { method: 'POST', ...jsonBody(data) }),
-  listProducts: (query: { name?: string; status?: number; page?: number; page_size?: number }) =>
+  listProducts: (query: { name?: string; status?: ProductStatus; page?: number; page_size?: number }) =>
     request<ProductData[]>(withQuery('/products', query)),
   getProduct: (id: number) => request<ProductData>(`/products/${id}`),
-  updateProduct: (id: number, data: { name?: string | null; description?: string | null }) =>
+  updateProduct: (id: number, data: { name?: string | null; description?: string | null; status?: ProductStatus }) =>
     request<ProductData>(`/products/${id}`, { method: 'PATCH', ...jsonBody(data) }),
   deleteProduct: (id: number) => request<void>(`/products/${id}`, { method: 'DELETE' }),
-  createProductVersion: (data: {
+  createProductVersion: (data: ReleasePlan & {
     product_id: number;
     version_code: string;
     description?: string | null;
-    release_date?: string | null;
-    release_method: number;
   }) => request<ProductVersionData>('/products/versions', { method: 'POST', ...jsonBody(data) }),
-  releaseVersion: (data: { product_id: number; version_id: number; release_date?: string | null }) =>
+  releaseVersion: (data: { product_id: number; version_id: number; release_date?: string }) =>
     request<number>('/products/versions/release', { method: 'POST', ...jsonBody(data) }),
   deprecateVersion: (data: { product_id: number; version_id: number }) =>
     request<void>('/products/versions/deprecate', { method: 'POST', ...jsonBody(data) }),

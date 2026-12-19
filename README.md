@@ -317,7 +317,7 @@ export NEXUS_ADMIN_TOKEN
 
 运行以下示例的另一个终端也要设置相同的 `NEXUS_ADMIN_TOKEN`，因为演示程序会代为创建产品和授权。实际分发的客户端只需要自身的 License 和设备信息。节点凭据的保存与更新见 [认证说明](docs/auth.md)。协议转换和 Shell 示例还需要服务端开启远程控制。
 
-升级前请停止旧进程写入，备份数据库，同步部署管理台与服务端。启动时会自动迁移表结构。请先阅读 [Key 发放与查询迁移](docs/license-key-handling.md)、[续期重试规则](docs/license-renewal.md) 和 [单进程在线席位](docs/seats.md)。
+升级前请停止旧进程写入，备份数据库，同步部署管理台与服务端。旧库中未发布但带日期的记录会被当作定时任务，首次启动前请按[版本迁移说明](docs/product-releases.md)逐条核对并移除草稿遗留的排期。请同时核对[历史封禁记录](docs/node-status.md)。启动时会自动迁移表结构。请先阅读 [Key 发放与查询迁移](docs/license-key-handling.md)、[续期重试规则](docs/license-renewal.md) 和 [单进程在线席位](docs/seats.md)。管理端的新行为见[授权更新与筛选](docs/license-management.md)和[产品停用与恢复](docs/product-status.md)。
 
 ```bash
 go run .

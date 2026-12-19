@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import {
   CalendarClock,
   CheckCircle2,
@@ -15,25 +15,35 @@ import {
   X,
 } from 'lucide-vue-next';
 import { api } from '../api/client';
-import type { ProductData, ProductVersionData } from '../api/types';
+import type { ProductData, ProductStatus, ProductVersionData, ReleasePlan } from '../api/types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import { errorMessage, notifyError, notifySuccess } from '../composables/useToast';
 import { formatDate, statusTone } from '../utils/status';
 
-type ProductDialogMode = 'create' | 'edit';
+const productStatusLabels: Record<ProductStatus, string> = { 1: '启用', 2: '禁用', 3: '废弃' };
+const productStatusImpact: Record<ProductStatus, string> = {
+  1: '重新启用后，设备可重新接入。已吊销或过期的授权仍无效，最低版本、设备封禁和绑定限制继续生效。',
+  2: '禁用后立即释放本产品的在线席位，停止新设备和已绑定设备的注册、心跳及远控。保留授权和绑定，可重新启用。',
+  3: '废弃后无过渡期，立即释放本产品的在线席位，停止新设备和已绑定设备的注册、心跳及远控。保留授权和绑定，可重新启用。',
+};
 
 const loading = ref(false);
 const error = ref('');
 const products = ref<ProductData[]>([]);
 const expandedProductId = ref<number | null>(null);
-const productDialogMode = ref<ProductDialogMode | null>(null);
+const productDialogOpen = ref(false);
+const editingProduct = ref<ProductData | null>(null);
+const savingProduct = ref(false);
 const versionDialogOpen = ref(false);
 const releaseDialogOpen = ref(false);
 
-const filters = reactive({ name: '', status: undefined as number | undefined, page: 1, page_size: 20 });
-const productForm = reactive({ id: 0, name: '', description: '' });
-const versionForm = reactive({ product_id: 0, version_code: '1.0.0', description: '', release_method: 0, release_date: '' });
+const filters = reactive({ name: '', status: undefined as ProductStatus | undefined, page: 1, page_size: 20 });
+const productForm = reactive({ name: '', description: '', status: 1 as ProductStatus });
+const versionForm = reactive({
+  product_id: 0, version_code: '1.0.0', description: '',
+  release_method: 0 as ReleasePlan['release_method'], release_date: '',
+});
 const releaseForm = reactive({ product_id: 0, version_id: 0, release_date: '' });
 const confirmDialog = reactive({
   open: false,
@@ -45,8 +55,30 @@ const confirmDialog = reactive({
 
 const activeProduct = computed(() => products.value.find((item) => item.id === expandedProductId.value) || null);
 
-function toRfc3339(value: string) {
-  return value ? new Date(value).toISOString() : null;
+watch(() => versionForm.release_method, () => {
+  versionForm.release_date = '';
+}, { flush: 'sync' });
+
+function localDateTime(value?: string | null) {
+  if (!value) return '';
+  const time = new Date(value);
+  if (!Number.isFinite(time.getTime())) return '';
+  return new Date(time.getTime() - time.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function scheduledDate(value: string) {
+  const time = new Date(value);
+  if (!Number.isFinite(time.getTime()) || time.getTime() <= Date.now() || localDateTime(value) !== value) {
+    throw new Error('请选择有效的未来发布时间');
+  }
+  return time.toISOString();
+}
+
+function releasePlan(): ReleasePlan {
+  const method = versionForm.release_method;
+  return method === 1
+    ? { release_method: method, release_date: scheduledDate(versionForm.release_date) }
+    : { release_method: method };
 }
 
 function versionStatusLabel(status: number) {
@@ -65,27 +97,18 @@ function canSetMinVersion(version: ProductVersionData) {
   return version.status === 1;
 }
 
-function resetProductForm() {
-  productForm.id = 0;
-  productForm.name = '';
-  productForm.description = '';
-}
-
-function openCreateProduct() {
-  resetProductForm();
-  productDialogMode.value = 'create';
-}
-
-function openEditProduct(product: ProductData) {
-  productForm.id = product.id;
-  productForm.name = product.name;
-  productForm.description = product.description || '';
-  productDialogMode.value = 'edit';
+function openProductDialog(product?: ProductData) {
+  editingProduct.value = product ?? null;
+  productForm.name = product?.name ?? '';
+  productForm.description = product?.description ?? '';
+  productForm.status = product?.status ?? 1;
+  productDialogOpen.value = true;
 }
 
 function closeProductDialog() {
-  productDialogMode.value = null;
-  resetProductForm();
+  if (savingProduct.value) return;
+  productDialogOpen.value = false;
+  editingProduct.value = null;
 }
 
 function openCreateVersion(product: ProductData) {
@@ -105,7 +128,7 @@ function closeVersionDialog() {
 function openScheduleRelease(product: ProductData, version: ProductVersionData) {
   releaseForm.product_id = product.id;
   releaseForm.version_id = version.id;
-  releaseForm.release_date = version.release_date ? version.release_date.slice(0, 16) : '';
+  releaseForm.release_date = localDateTime(version.release_date);
   releaseDialogOpen.value = true;
 }
 
@@ -167,10 +190,41 @@ async function loadProducts() {
 }
 
 async function submitProduct() {
-  const ok = productDialogMode.value === 'create'
-    ? await run(() => api.createProduct({ name: productForm.name, description: productForm.description || null }), true)
-    : await run(() => api.updateProduct(productForm.id, { name: productForm.name || null, description: productForm.description || null }), true);
-  if (ok) closeProductDialog();
+  if (savingProduct.value || confirmDialog.open) return;
+  const original = editingProduct.value;
+  const { name, description, status } = productForm;
+  const changeStatus = original && original.status !== status;
+  const changeName = original && original.name !== name;
+  const changeDescription = original && (original.description ?? '') !== description;
+  if (original && !changeName && !changeDescription && !changeStatus) {
+    closeProductDialog();
+    return;
+  }
+  const save = async () => {
+    savingProduct.value = true;
+    try {
+      if (original) {
+        // Omit untouched fields so editing metadata cannot undo another admin's status change.
+        await api.updateProduct(original.id, {
+          name: changeName ? name : undefined,
+          description: changeDescription ? description : undefined,
+          status: changeStatus ? status : undefined,
+        });
+      } else {
+        await api.createProduct({ name, description: description || null });
+      }
+    } finally {
+      savingProduct.value = false;
+    }
+    closeProductDialog();
+  };
+
+  if (changeStatus) {
+    const label = productStatusLabels[status];
+    askConfirm(`${label}产品`, `确认${label}产品「${original.name}」？${productStatusImpact[status]}`, `确认${label}`, save);
+  } else {
+    await run(save, true);
+  }
 }
 
 async function submitVersion() {
@@ -178,21 +232,20 @@ async function submitVersion() {
     product_id: versionForm.product_id,
     version_code: versionForm.version_code,
     description: versionForm.description || null,
-    release_method: versionForm.release_method,
-    release_date: toRfc3339(versionForm.release_date),
+    ...releasePlan(),
   }), true);
   if (ok) closeVersionDialog();
 }
 
 async function releaseNow(product: ProductData, version: ProductVersionData) {
-  await run(() => api.releaseVersion({ product_id: product.id, version_id: version.id, release_date: null }), true);
+  await run(() => api.releaseVersion({ product_id: product.id, version_id: version.id }), true);
 }
 
 async function submitScheduledRelease() {
   const ok = await run(() => api.releaseVersion({
     product_id: releaseForm.product_id,
     version_id: releaseForm.version_id,
-    release_date: toRfc3339(releaseForm.release_date),
+    release_date: scheduledDate(releaseForm.release_date),
   }), true);
   if (ok) closeReleaseDialog();
 }
@@ -238,7 +291,7 @@ onMounted(loadProducts);
         <h1>产品管理</h1>
         <p>管理产品基础信息、版本发布和最低支持版本。</p>
       </div>
-      <button class="primary-button" type="button" @click="openCreateProduct">
+      <button class="primary-button" type="button" @click="openProductDialog()">
         <Plus :size="16" />
         新增产品
       </button>
@@ -289,12 +342,12 @@ onMounted(loadProducts);
               </td>
               <td>{{ product.id }}</td>
               <td><strong>{{ product.name }}</strong></td>
-              <td><StatusBadge :label="product.status === 1 ? '启用' : product.status === 2 ? '禁用' : '废弃'" :tone="statusTone(product.status, 'enabled')" /></td>
+              <td><StatusBadge :label="productStatusLabels[product.status]" :tone="statusTone(product.status, 'enabled')" /></td>
               <td>{{ product.versions?.length || 0 }}</td>
               <td>{{ product.description || '-' }}</td>
               <td>
                 <div class="button-row wrap">
-                  <button class="secondary-button" type="button" @click="openEditProduct(product)"><Edit3 :size="15" /> 编辑</button>
+                  <button class="secondary-button" type="button" @click="openProductDialog(product)"><Edit3 :size="15" /> 编辑</button>
                   <button class="primary-button" type="button" @click="openCreateVersion(product)"><UploadCloud :size="15" /> 新增版本</button>
                   <button class="danger-button" type="button" @click="confirmDeleteProduct(product)"><Trash2 :size="15" /> 删除</button>
                 </div>
@@ -358,17 +411,29 @@ onMounted(loadProducts);
       </table>
     </section>
 
-    <div v-if="productDialogMode" class="modal-backdrop" @click.self="closeProductDialog">
+    <div v-if="productDialogOpen && !confirmDialog.open" class="modal-backdrop" @click.self="closeProductDialog">
       <form class="modal-panel form-panel" @submit.prevent="submitProduct">
         <div class="modal-head">
-          <h2>{{ productDialogMode === 'create' ? '新增产品' : `编辑产品 #${productForm.id}` }}</h2>
-          <button class="icon-button" type="button" title="关闭" @click="closeProductDialog"><X :size="16" /></button>
+          <h2>{{ editingProduct ? `编辑产品 #${editingProduct.id}` : '新增产品' }}</h2>
+          <button class="icon-button" type="button" title="关闭" :disabled="savingProduct" @click="closeProductDialog"><X :size="16" /></button>
         </div>
-        <label>名称<input v-model="productForm.name" required /></label>
-        <label>描述<textarea v-model="productForm.description" rows="4" /></label>
+        <label>名称<input v-model="productForm.name" :disabled="savingProduct" required /></label>
+        <template v-if="editingProduct">
+          <label>产品状态
+            <select v-model.number="productForm.status" :disabled="savingProduct" required>
+              <option :value="1">启用</option>
+              <option :value="2">禁用</option>
+              <option :value="3">废弃</option>
+            </select>
+          </label>
+          <p v-if="editingProduct.status !== productForm.status" class="alert" :class="{ bad: productForm.status !== 1 }" role="status">
+            {{ productStatusImpact[productForm.status] }}
+          </p>
+        </template>
+        <label>描述<textarea v-model="productForm.description" rows="4" :disabled="savingProduct" /></label>
         <div class="button-row">
-          <button class="primary-button" type="submit"><Save :size="16" /> 保存</button>
-          <button class="secondary-button" type="button" @click="closeProductDialog">取消</button>
+          <button class="primary-button" type="submit" :disabled="savingProduct"><Save :size="16" /> 保存</button>
+          <button class="secondary-button" type="button" :disabled="savingProduct" @click="closeProductDialog">取消</button>
         </div>
       </form>
     </div>
@@ -387,7 +452,7 @@ onMounted(loadProducts);
             <option :value="2">暂不发布</option>
           </select>
         </label>
-        <label v-if="versionForm.release_method === 1">发布时间<input v-model="versionForm.release_date" type="datetime-local" required /></label>
+        <label v-if="versionForm.release_method === 1">发布时间（本地时间）<input v-model="versionForm.release_date" type="datetime-local" required /></label>
         <label>描述<textarea v-model="versionForm.description" rows="3" /></label>
         <div class="button-row">
           <button class="primary-button" type="submit"><UploadCloud :size="16" /> 创建版本</button>
@@ -402,7 +467,7 @@ onMounted(loadProducts);
           <h2>定时发布版本 #{{ releaseForm.version_id }}</h2>
           <button class="icon-button" type="button" title="关闭" @click="closeReleaseDialog"><X :size="16" /></button>
         </div>
-        <label>发布时间<input v-model="releaseForm.release_date" type="datetime-local" required /></label>
+        <label>发布时间（本地时间）<input v-model="releaseForm.release_date" type="datetime-local" required /></label>
         <div class="button-row">
           <button class="primary-button" type="submit"><CalendarClock :size="16" /> 保存</button>
           <button class="secondary-button" type="button" @click="closeReleaseDialog">取消</button>

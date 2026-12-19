@@ -63,6 +63,9 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 		if product == nil {
 			return ErrBadRequest("invalid product")
 		}
+		if err := requireEnabledProduct(product.Status); err != nil {
+			return err
+		}
 		if !product.CheckVersionSupportedByCode(versionCode) {
 			return ErrBadRequest("version not supported")
 		}
@@ -157,18 +160,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 
 // Heartbeat 处理心跳逻辑
 func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, productID uint, versionCode string, licenseKey string) (*HeartbeatResult, error) {
-	product, err := GetProductEntityByID(ctx, global.DB.WithContext(ctx), productID)
-	if err != nil {
-		return nil, WrapInternal("get product failed", err)
-	}
-	if product == nil {
-		return nil, ErrBadRequest("invalid product")
-	}
-	if !product.CheckVersionSupportedByCode(versionCode) {
-		return nil, ErrBadRequest("product version not supported")
-	}
-
-	binding, err := confirmHeartbeat(ctx, deviceCode, productID, licenseKey)
+	binding, err := confirmHeartbeat(ctx, deviceCode, productID, versionCode, licenseKey)
 	if err != nil {
 		return nil, err
 	}
@@ -182,9 +174,23 @@ func (s *AccessService) Heartbeat(ctx context.Context, deviceCode string, produc
 	return &HeartbeatResult{Online: true, PendingControl: pendingControl}, nil
 }
 
-func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, licenseKey string) (*model.NodeLicenseBinding, error) {
+func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, versionCode, licenseKey string) (*model.NodeLicenseBinding, error) {
 	seatLifecycle.RLock()
 	defer seatLifecycle.RUnlock()
+
+	product, err := GetProductEntityByID(ctx, global.DB.WithContext(ctx), productID)
+	if err != nil {
+		return nil, WrapInternal("get product failed", err)
+	}
+	if product == nil {
+		return nil, ErrBadRequest("invalid product")
+	}
+	if err := requireEnabledProduct(product.Status); err != nil {
+		return nil, err
+	}
+	if !product.CheckVersionSupportedByCode(versionCode) {
+		return nil, ErrBadRequest("product version not supported")
+	}
 
 	license, err := GetLicenseEntityByKey(ctx, global.DB.WithContext(ctx), licenseKey)
 	if err != nil {

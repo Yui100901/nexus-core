@@ -13,12 +13,14 @@ type CreateProductCommand struct {
 }
 
 type ProductData struct {
+	Status      int     `json:"status"`
 	ID          uint    `json:"id"`
 	Name        string  `json:"name"`
 	Description *string `json:"description"`
 }
 
 type UpdateProductCommand struct {
+	Status      *int    `json:"status"` // 1 启用，2 禁用，3 废弃
 	ID          uint    `json:"id"`
 	Name        *string `json:"name"`
 	Description *string `json:"description"`

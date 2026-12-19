@@ -129,6 +129,7 @@ func ToEntityProduct(pProduct *model.Product, pVersionList []model.ProductVersio
 		versionList = append(versionList, version)
 	}
 	return &entity.Product{
+		Status:                entity.ProductStatus(pProduct.Status),
 		ID:                    pProduct.ID,
 		Name:                  pProduct.Name,
 		Description:           pProduct.Description,
