@@ -204,6 +204,16 @@ function requestRenewal() {
   void run(submit, true);
 }
 
+function confirmForceOffline(license: LicenseData) {
+  const id = license.id;
+  askConfirm(
+    '强制下线此 License',
+    `确认让 License #${id} 下的所有设备下线？所有席位会立即释放，旧会话失效。设备需重新注册才能接入。绑定和到期时间保持不变，同一设备上的其他授权不受影响。`,
+    '确认下线',
+    () => api.forceOfflineLicense(id),
+  );
+}
+
 function confirmRevokeLicense(license: LicenseData) {
   askConfirm('吊销 License', `确认吊销 License #${license.id}？吊销后客户端注册和心跳会被拒绝。`, '确认吊销', () => api.revokeLicense(license.id));
 }
@@ -325,6 +335,7 @@ onUnmounted(() => {
               <div class="button-row wrap">
                 <button class="secondary-button" type="button" @click="openLicenseDialog(license)"><Edit3 :size="15" /> 编辑</button>
                 <button v-if="controlEnabled" class="secondary-button" type="button" @click="scopeLicenseId = license.id">远控范围</button>
+                <button class="secondary-button" type="button" @click="confirmForceOffline(license)">强制下线</button>
                 <button class="danger-button" type="button" @click="confirmRevokeLicense(license)">吊销</button>
                 <button class="secondary-button" type="button" @click="run(() => api.restoreLicense(license.id), true)">恢复</button>
                 <button class="danger-button" type="button" @click="confirmDeleteLicense(license)"><Trash2 :size="15" /> 删除</button>

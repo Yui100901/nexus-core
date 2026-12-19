@@ -15,6 +15,7 @@
 | `license_expired` | 409 | 立即停止。续费后重新在线确认。 |
 | `session_active` | 409 | 已有有效会话。请使用原会话轮换，遗失时等待到期或由管理员撤销。 |
 | `session_invalid` | 403 | 结束本次会话。用户确认授权或重新绑定后再用原始 Key 注册。 |
+| `license_forced_offline` | 403 | 本授权已强制下线。停止使用，用户确认后重新注册当前设备，不自动重试。 |
 | `license_revoked` | 心跳 403、注册 409 | 停止，联系管理员。 |
 | `binding_unbound`、`binding_missing`、`node_not_found` | 409 或 404 | 确认设备归属，需要时由用户重新绑定。 |
 | `node_banned`、`node_forced_offline`、`node_inactive` | 403 或 409 | 停止，不自动重新注册。 |

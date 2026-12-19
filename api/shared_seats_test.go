@@ -184,6 +184,23 @@ func TestSharedSeatsAcrossProcesses(t *testing.T) {
 	if beat(peer, token, loser) != 403 || beat(peer, key, "c") != 200 {
 		t.Fatal("revoked session still valid or occupying a seat")
 	}
+	doJSON(t, scenario.router, http.MethodPost, "/licenses/"+uintString(scenario.licenseID)+"/force-offline", nil)
+	check(0)
+	if beat(peer, key, "c") != 403 {
+		t.Fatal("peer readmitted a legacy client without registration")
+	}
+	kill()
+	peer, kill = startSeatPeer(t)
+	if beat(peer, key, "c") != 403 {
+		t.Fatal("peer restart cleared forced sign-out")
+	}
+	scenario.register(t, "c")
+	if beat(peer, key, "c") != 200 || beat(peer, key, loser) != 403 {
+		t.Fatal("legacy registration must release only that binding")
+	}
+	scenario.register(t, loser)
+	check(1)
+
 	doJSON(t, scenario.router, http.MethodDelete, "/node-bindings/session", revoke)
 	check(1)
 

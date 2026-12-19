@@ -23,6 +23,9 @@ type NodeLicenseBinding struct {
 	IsBound          bool       `json:"-" gorm:"column:is_bound;not null;default:false"`                               // 兼容旧 SQLite 表，业务逻辑统一使用 Status
 	BoundAt          *time.Time `gorm:"type:datetime"`                                                                 // 绑定时间
 	UnboundAt        *time.Time `gorm:"type:datetime"`                                                                 // 解绑时间
+
+	// License-wide sign-out persists independently for each device.
+	LicenseForcedOffline bool `json:"-" gorm:"not null;default:false"`
 }
 
 func (NodeLicenseBinding) TableName() string {

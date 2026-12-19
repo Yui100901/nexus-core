@@ -26,7 +26,7 @@ func (e *requestError) Error() string {
 		action = "check the device binding before registering again"
 	case "version_unsupported":
 		action = "upgrade to a supported version"
-	case "session_invalid":
+	case "session_invalid", "license_forced_offline":
 		action = "authorize a new session before resuming"
 	case "node_banned", "product_disabled", "product_deprecated", "license_revoked", "node_forced_offline":
 		action = "access denied, contact the operator"
