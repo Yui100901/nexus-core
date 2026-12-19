@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -100,7 +101,7 @@ func TestSharedSeatInvalidation(t *testing.T) {
 			}
 			f.checkSharedSeat(t, "")
 			// Resume a preflight paused before the other instance committed.
-			err = commitSharedHeartbeat(f.db, initial, &stale, func(*gorm.DB) error {
+			err = commitSharedHeartbeat(f.db, initial, &stale, "", func(*gorm.DB) error {
 				t.Fatal("stale heartbeat reached node write")
 				return nil
 			})
@@ -180,4 +181,115 @@ func TestSharedSeatRenewal(t *testing.T) {
 	f.checkSharedSeat(t, "")
 	requireSeatSuccess(t, f.beat("a"))
 	f.checkSharedSeat(t, "a")
+}
+
+func (f *flowFixture) sharedSession(t *testing.T, previous string) string {
+	t.Helper()
+	result, err := f.accessService.Register(f.ctx, AccessCommand{
+		DeviceCode: "a", LicenseKey: f.license.LicenseKey, ProductID: f.product.ID,
+		VersionCode: "1.0.0", RequestSession: true, PreviousSession: previous,
+	})
+	requireSeatSuccess(t, err)
+	return result.SessionToken
+}
+
+func TestSharedHeartbeatSingleBindingWrite(t *testing.T) {
+	f := newSharedFixture(t)
+	token := f.sharedSession(t, "")
+	beat := func() (*HeartbeatResult, error) {
+		return f.accessService.HeartbeatSession(f.ctx, "a", f.product.ID, "1.0.0", token)
+	}
+	// Count actual writes, including UPDATE ... RETURNING, independently of
+	// the driver's choice of ExecContext or QueryContext.
+	requireSeatSuccess(t, f.db.Exec("CREATE TABLE binding_writes (id INTEGER)").Error)
+	requireSeatSuccess(t, f.db.Exec(`CREATE TRIGGER count_updates AFTER UPDATE ON node_license_binding
+		BEGIN INSERT INTO binding_writes VALUES (NEW.id); END`).Error)
+	var firstStart int64
+	for i := 1; i <= 2; i++ {
+		earliest := time.Now().Add(sessionIdleTimeout).UnixNano()
+		result, err := beat()
+		requireSeatSuccess(t, err)
+		row := f.sharedSeat(t, "a")
+		if result.SessionExpiresAt == nil || result.SessionExpiresAt.UnixNano() != row.SessionExpiresNS ||
+			row.SessionExpiresNS < earliest || row.SessionExpiresNS > time.Now().Add(sessionIdleTimeout).UnixNano() {
+			t.Fatal("response and durable session deadline must agree")
+		}
+		if i == 1 {
+			firstStart = row.SeatStartedNS
+		}
+		if firstStart == 0 || row.SeatStartedNS != firstStart || row.SeatUntilNS <= time.Now().UnixNano() {
+			t.Fatal("refresh did not preserve the original seat")
+		}
+		var writes int64
+		requireSeatSuccess(t, f.db.Table("binding_writes").Count(&writes).Error)
+		if writes != int64(i) {
+			t.Fatalf("got %d binding writes for %d heartbeats", writes, i)
+		}
+	}
+	original := f.sharedSeat(t, "a")
+	requireSeatSuccess(t, f.db.Exec(`CREATE TRIGGER reject_node BEFORE UPDATE OF last_seen_at ON node
+		BEGIN SELECT RAISE(ABORT,'write failed'); END`).Error)
+	_, err := beat()
+	assertAppErrorKind(t, err, ErrorKindInternal)
+	row := f.sharedSeat(t, "a")
+	if row.SessionExpiresNS != original.SessionExpiresNS || row.SeatUntilNS != original.SeatUntilNS {
+		t.Fatal("node write failure committed session or lease")
+	}
+	requireSeatSuccess(t, f.db.Exec("DROP TRIGGER reject_node").Error)
+	requireSeatSuccess(t, f.beat("a"))
+	if f.sharedSeat(t, "a").SessionExpiresNS != original.SessionExpiresNS {
+		t.Fatal("key-only heartbeat extended a bearer")
+	}
+}
+
+func TestSharedHeartbeatSessionRace(t *testing.T) {
+	for _, change := range []string{"rotate", "expire", "revoke", "advance"} {
+		t.Run(change, func(t *testing.T) {
+			f := newSharedFixture(t)
+			token := f.sharedSession(t, "")
+			grant, err := GetLicenseEntityByID(f.ctx, f.db, f.license.ID)
+			requireSeatSuccess(t, err)
+			stale := f.sharedSeat(t, "a")
+			// Another instance changes this binding after preflight but before
+			// admission. Only revocation also changes the enrollment epoch.
+			switch change {
+			case "rotate":
+				f.sharedSession(t, token)
+			case "expire":
+				requireSeatSuccess(t, f.db.Model(&model.NodeLicenseBinding{}).Where("id = ?", stale.ID).UpdateColumn("session_expires_ns", time.Now().Add(-time.Second).UnixNano()).Error)
+			case "revoke":
+				requireSeatSuccess(t, f.accessService.RevokeSession(f.ctx, stale.NodeID, stale.LicenseID))
+			case "advance":
+				requireSeatSuccess(t, f.db.Model(&model.NodeLicenseBinding{}).Where("id = ?", stale.ID).UpdateColumn("session_expires_ns", time.Now().Add(time.Hour).UnixNano()).Error)
+			}
+			before := f.sharedSeat(t, "a")
+			applied := false
+			err = commitSharedHeartbeat(f.db, grant, &stale, token, func(*gorm.DB) error {
+				applied = true
+				return nil
+			})
+			after := f.sharedSeat(t, "a")
+			if after.SessionExpiresNS != before.SessionExpiresNS || after.SessionTokenHash != before.SessionTokenHash {
+				t.Fatal("stale request overwrote a newer session state")
+			}
+			if change == "advance" {
+				requireSeatSuccess(t, err)
+				if !applied || stale.SessionExpiresNS != before.SessionExpiresNS {
+					t.Fatal("did not return the deadline from the locked row")
+				}
+				return
+			}
+			want := "session_invalid"
+			if change == "revoke" {
+				want = "registration_changed"
+			}
+			var appErr *AppError
+			if !errors.As(err, &appErr) || appErr.Reason != want {
+				t.Fatalf("expected %s, got %v", want, err)
+			}
+			if applied || after.SeatUntilNS != 0 || after.SeatStartedNS != 0 {
+				t.Fatal("invalidated bearer wrote a node or occupied a seat")
+			}
+		})
+	}
 }

@@ -34,7 +34,7 @@ func seatTime(db *gorm.DB) (time.Time, error) {
 	return time.UnixMicro(micros), nil
 }
 
-func commitSharedHeartbeat(db *gorm.DB, license *entity.License, binding *model.NodeLicenseBinding, apply func(*gorm.DB) error) error {
+func commitSharedHeartbeat(db *gorm.DB, license *entity.License, binding *model.NodeLicenseBinding, token string, apply func(*gorm.DB) error) error {
 	// The count must see the previous holder's commit even when we waited
 	// for the license lock. A repeatable snapshot taken before that wait
 	// could miss the lease on PostgreSQL.
@@ -93,28 +93,61 @@ func commitSharedHeartbeat(db *gorm.DB, license *entity.License, binding *model.
 			}
 		}
 
-		// Guard against an unbind/rebind or a suspend/restore racing preflight.
-		// A stale request must not publish a lease for a new enrollment.
-		result := tx.Model(&model.NodeLicenseBinding{}).
-			Where("id = ? AND node_id = ? AND product_id = ? AND license_id = ?", binding.ID, binding.NodeID, license.ProductID, license.ID).
-			Where("status = ? AND seat_epoch = ?", entity.BindingStatusBound, binding.SeatEpoch).
-			UpdateColumns(map[string]any{
-				// Use the locked row, not the preflight copy. An expired or
-				// released lease rejoins at the back on its next admission.
-				"seat_started_ns": gorm.Expr("CASE WHEN seat_until_ns > ? THEN seat_started_ns ELSE ? END", now.UnixNano(), now.UnixNano()),
-				"seat_until_ns":   now.Add(seatTimeout).UnixNano(),
-			})
-		if result.Error != nil {
-			return WrapInternal("write shared seat failed", result.Error)
-		}
-		if result.RowsAffected != 1 {
-			return accessDenied(ErrorKindConflict, "registration_changed", "binding changed, retry heartbeat")
+		if err := writeSharedLease(tx, live, binding, token, now); err != nil {
+			return err
 		}
 		// The response must describe the grant used under lock, including
 		// a renewal or feature change committed during preflight.
 		*license = *live
 		return apply(tx)
 	}, opts)
+}
+
+func writeSharedLease(tx *gorm.DB, license *entity.License, binding *model.NodeLicenseBinding, token string, now time.Time) error {
+	// Fence unbind/rebind and suspend/restore races since preflight. Use the
+	// locked row to rejoin at the back if the previous lease has expired.
+	var stored model.NodeLicenseBinding
+	enrollment := tx.Model(&stored).
+		Where("id = ? AND node_id = ? AND product_id = ? AND license_id = ?", binding.ID, binding.NodeID, license.ProductID, license.ID).
+		Where("status = ? AND seat_epoch = ?", entity.BindingStatusBound, binding.SeatEpoch).
+		Session(&gorm.Session{})
+	fields := map[string]any{
+		"seat_started_ns": gorm.Expr("CASE WHEN seat_until_ns > ? THEN seat_started_ns ELSE ? END", now.UnixNano(), now.UnixNano()),
+		"seat_until_ns":   now.Add(seatTimeout).UnixNano(),
+	}
+	combined := token != "" && tx.Dialector.Name() == "sqlite"
+	var result *gorm.DB
+	if combined {
+		// A concurrent refresh can have advanced the deadline since preflight.
+		// Return the exact persisted value without an extra query.
+		query := enrollment.Clauses(clause.Returning{Columns: []clause.Column{{Name: "session_expires_ns"}}})
+		result = updateLiveSession(query, fields, token, time.Now())
+	} else {
+		result = enrollment.UpdateColumns(fields)
+	}
+	if result.Error != nil {
+		return WrapInternal("write shared seat failed", result.Error)
+	}
+	if result.RowsAffected != 1 {
+		if combined {
+			// Preserve the old distinction between a stale enrollment (409)
+			// and an expired or rotated bearer on the same enrollment (403).
+			var same int64
+			if err := enrollment.Count(&same).Error; err != nil {
+				return WrapInternal("verify shared seat failed", err)
+			}
+			if same == 1 {
+				return invalidAccessSession()
+			}
+		}
+		return accessDenied(ErrorKindConflict, "registration_changed", "binding changed, retry heartbeat")
+	}
+	if combined {
+		binding.SessionExpiresNS = stored.SessionExpiresNS
+	} else if token != "" {
+		return refreshAccessSession(tx, binding, token, time.Now())
+	}
+	return nil
 }
 
 // The license UPDATE already holds the admission write lock. Rows upgraded

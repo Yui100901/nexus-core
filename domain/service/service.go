@@ -122,6 +122,53 @@ func GetProductEntityByID(ctx context.Context, db *gorm.DB, id uint) (*entity.Pr
 	return ToEntityProduct(pProduct, pVersionList), nil
 }
 
+// heartbeatProduct reads one snapshot without materializing the release history.
+// The target uses the unique (product_id, version_code) index and the minimum
+// uses the version primary key. Keep both joins optional so a missing version
+// cannot mask product_invalid or product_disabled. Date comparisons stay in Go.
+func heartbeatProduct(ctx context.Context, db *gorm.DB, productID uint, code string) (*entity.Product, error) {
+	var row struct {
+		ID            uint
+		Status        entity.ProductStatus
+		TargetID      *uint
+		TargetCode    string
+		TargetStatus  int
+		TargetRelease *time.Time
+		MinID         *uint
+		MinCode       string
+		MinStatus     int
+		MinRelease    *time.Time
+	}
+	result := db.WithContext(ctx).Model(&model.Product{}).
+		Select(`product.id, product.status,
+			target.id AS target_id, target.version_code AS target_code,
+			target.status AS target_status, target.release_date AS target_release,
+			minimum.id AS min_id, minimum.version_code AS min_code,
+			minimum.status AS min_status, minimum.release_date AS min_release`).
+		Joins(`LEFT JOIN product_version AS target ON target.product_id = product.id
+			AND target.version_code = ? AND target.deleted_at IS NULL`, code).
+		Joins(`LEFT JOIN product_version AS minimum ON minimum.id = product.min_supported_version_id
+			AND minimum.product_id = product.id AND minimum.deleted_at IS NULL`).
+		Where("product.id = ?", productID).Find(&row)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
+	}
+	p := &entity.Product{ID: row.ID, Status: row.Status, MinSupportedVersionID: row.MinID}
+	if row.TargetID != nil {
+		p.VersionList = append(p.VersionList, entity.Version{
+			ID: *row.TargetID, VersionCode: row.TargetCode,
+			Status: row.TargetStatus, ReleaseDate: row.TargetRelease,
+		})
+	}
+	if row.MinID != nil && (row.TargetID == nil || *row.MinID != *row.TargetID) {
+		p.VersionList = append(p.VersionList, entity.Version{
+			ID: *row.MinID, VersionCode: row.MinCode,
+			Status: row.MinStatus, ReleaseDate: row.MinRelease,
+		})
+	}
+	return p, nil
+}
+
 func ToEntityProduct(pProduct *model.Product, pVersionList []model.ProductVersion) *entity.Product {
 	var versionList []entity.Version
 	for _, v := range pVersionList {
