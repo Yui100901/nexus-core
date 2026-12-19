@@ -51,6 +51,7 @@ func (c *AccessController) RegisterRoutes(r *gin.Engine) {
 // @Tags access
 // @Accept json
 // @Produce json
+// @Param Authorization header string false "Bearer previous access session or node credential for rotation only"
 // @Param body body dto.RegisterCommand true "Register"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
@@ -59,6 +60,7 @@ func (c *AccessController) RegisterRoutes(r *gin.Engine) {
 // @Failure 409 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Failure 503 {object} api.CommonResponse
+// @Security
 // @Router /access/register [post]
 func (c *AccessController) Register(ctx *gin.Context) {
 	var cmd dto.RegisterCommand
@@ -102,6 +104,7 @@ func (c *AccessController) Register(ctx *gin.Context) {
 // @Failure 409 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Failure 503 {object} api.CommonResponse
+// @Security
 // @Router /access/heartbeat [post]
 func (c *AccessController) Heartbeat(ctx *gin.Context) {
 	var cmd dto.HeartbeatCommand
@@ -133,7 +136,6 @@ func (c *AccessController) Heartbeat(ctx *gin.Context) {
 // @Tags access
 // @Accept json
 // @Produce json
-// @Param Authorization header string true "Bearer administrator token"
 // @Param body body dto.UnbindCommand true "Target binding"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse

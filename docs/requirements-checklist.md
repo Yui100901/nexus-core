@@ -2,7 +2,7 @@
 
 本文档用于跟踪 `nexus-core` 后续重构、功能实现和工程交付进度。
 
-最近一次全量测试报告见 [docs/test-report.md](test-report.md)。
+当前验收范围请查看[全量测试报告](test-report.md)。发证与设备接入见[管理台手册](admin-guide.md)和[协议选择](protocols.md)。下方已完成项保留历史交付记录。
 
 状态说明：
 
@@ -35,7 +35,7 @@
   - 默认 Go 测试保留模拟发布器用例。发布脚本的 `-MqttBrokerUrl` 参数用于服务启动配置冒烟。
 - [x] Swagger UI 验证。
   - 已验证 `/swagger/index.html` 可访问，`/swagger/doc.json` 包含 `Nexus Core API` 和 `/access/register` 等接口。
-- [x] 长时间运行与重启恢复验证。
+- [x] 定时发布与停机后重启恢复验证。
   - 已通过脚本验证：创建未来定时版本，服务停止跨过发布时间后重启，启动恢复扫描发布到期版本，随后注册成功。
 - [x] SQLite 迁移演练。
   - 已通过临时 SQLite 库启动、自动迁移、写入业务数据、重启同库再次启动健康检查。
@@ -222,12 +222,12 @@
 - [x] License、节点、监控和审计接口示例文档。
 - [x] 统一列表接口分页参数。
 - [x] 统一常用查询参数解析。
-- [x] README 同步需求、概念、接口入口和分页说明。
+- [x] README 按角色提供使用入口，维护 API 分页说明和设备接入示例。
 - [x] 全量测试报告。
 - [x] 全量测试禁用缓存执行通过：`go test -count=1 ./...`。
 - [x] 全量编译通过：`go build ./...`。
 - [x] 测试用例枚举完成：`go test -list . ./...`。
-- [x] API、Service、Repository 三层共 31 个显式测试用例完成枚举。
+- [x] API、Service、Repository 及示例测试已纳入[持续回归](regression.md)。
 - [x] 测试报告回流到需求清单。
 - [x] 修复 Swagger 注释和实际路由不一致的问题。
 - [x] 重新生成 Swagger 文档。

@@ -226,12 +226,12 @@ func (c *LicenseController) ForceOfflineLicense(ctx *gin.Context) {
 	SuccessMsg(ctx, "license devices forced offline")
 }
 
-// RevokeLicense 更新 License 状态（POST Body）
-// @Summary Update license status
+// RevokeLicense 吊销指定授权
+// @Summary Revoke license
 // @Tags licenses
 // @Accept json
 // @Produce json
-// @Param body body dto.UpdateLicenseStatusCommand true "Update status"
+// @Param id path uint true "License ID"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
@@ -369,6 +369,7 @@ func (c *LicenseController) CleanLicenseBindings(ctx *gin.Context) {
 
 // DeleteLicense 删除单个license
 // @Summary Archive one license and remove its bindings
+// @Param id path uint true "License ID"
 // @Tags licenses
 // @Accept json
 // @Produce json

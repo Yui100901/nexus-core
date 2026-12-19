@@ -200,6 +200,7 @@ func (c *ControlController) ListControlServices(ctx *gin.Context) {
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
+// @Security NodeBearer
 // @Router /node-capabilities [post]
 func (c *ControlController) ReportNodeCapability(ctx *gin.Context) {
 	var cmd dto.ReportNodeCapabilityCommand
@@ -335,6 +336,7 @@ func (c *ControlController) GetControlCommandByID(ctx *gin.Context) {
 // @Success 101 {string} string "Switching Protocols"
 // @Failure 400 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
+// @Security NodeBearer
 // @Router /node-control/ws [get]
 func (c *ControlController) ConnectNodeControlWebSocket(ctx *gin.Context) {
 	nodeID, err := UintParamOrQuery(ctx, "node_id")
@@ -461,6 +463,7 @@ func (c *ControlController) DeleteControlService(ctx *gin.Context) {
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
+// @Security NodeBearer
 // @Router /control-commands/{id}/complete [post]
 func (c *ControlController) CompleteControlCommand(ctx *gin.Context) {
 	id, err := UintParamOrQuery(ctx, "id")

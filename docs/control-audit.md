@@ -9,9 +9,26 @@
 3. 管理员通过 `GET /control-commands/:id` 查进度。状态 2 表示执行中，3、4、5 分别表示成功、失败、超时。状态、执行日志和统一审计在同一事务提交。`dispatch_failed` 表示传输失败，`timeout` 表示等待超时，`receipt` 表示设备回执。
 4. 统一审计的管理操作标记为 `admin`，节点认证的回执为 `node:<节点 ID>`，HTTP 接收端直接返回的结果为 `node-http:<节点 ID>`，服务端超时为 `system`。统一审计与执行日志均不复制令牌、端点、载荷、结果或设备错误原文。命令表保留实际请求和执行结果，应限制其访问。
 
+## 从管理端排查
+
+管理员可用 `GET /control-commands?node_id=1&status=1` 筛查已派发指令，用 `GET /audit-logs?resource_type=control_command&resource_id=10` 核对单条指令的派发与回执。将 1 和 10 分别换为节点 ID 和指令 ID。服务定义和节点上报历史的 `resource_type` 分别为 `control_service`、`node_capability`，后者的资源 ID 取能力记录 ID。
+
+| 现象 | 检查顺序 |
+| --- | --- |
+| 401 或 403 | 核对 Bearer 角色和管理端 `GET /admin/session` 的 `data.control_enabled`，再查节点所属绑定、产品、License 状态和[服务范围](license-management.md#远控服务范围)。节点令牌轮换后须重连。 |
+| 404 或 409 | 核对已启用的服务标识和节点上报记录。遇到 `node is not online` 先确认心跳成功。遇到能力变更冲突，重新读取能力与端点、核对执行历史再决定是否下发。回执冲突另见下节。 |
+| 创建返回 200，状态为 4 | 查 `data.error_message` 和审计动作。检查接收地址、Broker、WebSocket 连接以及结果是否符合 `output_schema.fields`。输出转换失败也会记录失败。 |
+| 长期停在 1 或 2 | 按命令 ID 核对设备是否收到、是否仍在执行、回执是否写入。MQTT 发布确认或 WebSocket 返回 `running` 后，系统没有统一的任务超时计时器。设备应主动报告最终结果。 |
+
+`config-dev.yml` 中的 `control` 参数分别控制以下行为。
+
+- `node_online_ttl_seconds` 默认 120 秒。HTTP 与 MQTT 下发检查节点的 `last_seen_at`。WebSocket 可凭当前绑定的活动连接通过在线检查，发送时仍要求该连接存在。此设置不改变[授权席位的过期时间](seats.md)。
+- `dispatch_timeout_seconds` 默认 5 秒，限制 HTTP 请求和 WebSocket 首次应答等待。HTTP 传输超时可走重试，最终失败通常为状态 4。WebSocket 等待超时落库为状态 5。MQTT 另用 [`mqtt.publish_timeout_seconds`](mqtt-integration.md)。
+- `dispatch_max_retries` 默认 0，表示在首次派发之外不追加传输重试。重试沿用原命令 ID。权限拒绝、冲突、已收到的 HTTP 非 2xx 响应或待补交的回执都不会触发再次派发。
+
 ## 回执写入失败时如何处理
 
-- 已发送的同步指令如无法保存结果，创建接口返回 HTTP 202 和 `data.receipt_pending=true`。保存 `data.id`，避免再次创建指令。服务端不会因回执存储失败重复下发。
+- 同步指令派发后，若读取响应、复核权限或提交结果失败，创建接口可能返回 HTTP 202 和 `data.receipt_pending=true`。保存 `data.id`，避免再次创建指令。服务端不会因回执存储失败重复下发。
 - 在本次绑定仍有效且有相应权限时，节点用节点令牌和原命令 ID 调用 [HTTP 回执接口](control-examples.md#5-异步回执)。如果回执接口返回 500，恢复后只补发相同回执。异步 WebSocket 回执遇到存储错误时会断开，重连后可重新发送回执，或通过 HTTP 确认。
 - 首次终态提交后，即使并发或迟到也不能覆盖。相同终态、转换后结果及错误信息返回已有结果且不增加成功记录。冲突回执返回 409。超时已落库的指令也适用此规则。
 - 如果在提交派发意图后进程中断，指令可能停在状态 1。此时先核对设备侧的命令 ID 与执行结果，再决定是否需要人工处理。服务端无法凭派发审计判定设备是否收到指令。
@@ -25,3 +42,5 @@
 升级启动时，系统按批检查没有结束时间的在途指令。缺少有效关联的旧记录会以 `system` 身份补记失效，包括旧版本重新绑定后已将 `binding_id` 清零的记录。重复启动不再补记。
 
 暂时关闭控制服务、封禁节点、吊销后恢复授权或收紧远控范围不解除绑定。心跳待办只列出当前授权可用的服务。恢复权限后，原绑定仍可为尚未结束的指令提交回执。
+
+整张 License [强制下线](license-management.md#强制下线)会阻止该授权下各绑定继续远控，直到各自重新注册成功。该操作保留绑定与节点令牌，不能代替凭据轮换。单独撤销心跳会话也不会撤销节点令牌。若设备不再可信，先封禁或解除绑定，再按[认证说明](auth.md)处理。

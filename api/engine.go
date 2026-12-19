@@ -45,14 +45,8 @@ func NewServer() *gin.Engine {
 // RegisterDefaultRoutes 注册默认的API路由
 // 包括健康检查端点、控制器路由和Swagger文档
 func RegisterDefaultRoutes() {
-	// health
-	WebEngine.GET("/health", func(c *gin.Context) {
-		Success(c, map[string]string{"status": "ok"})
-	})
-
-	WebEngine.GET("/admin/session", func(c *gin.Context) {
-		Success(c, gin.H{"control_enabled": service.ControlEnabled()})
-	})
+	WebEngine.GET("/health", health)
+	WebEngine.GET("/admin/session", adminSession)
 
 	// controllers
 	NewLicenseController().RegisterRoutes(WebEngine)
@@ -68,6 +62,28 @@ func RegisterDefaultRoutes() {
 		// the generated swagger JSON is served at /swagger/doc.json by swag; use that URL in the UI
 		WebEngine.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler, ginSwagger.URL(cfg.SwaggerDocURL)))
 	}
+}
+
+// health reports liveness without testing database availability.
+// @Summary 服务存活检查
+// @Tags system
+// @Produce json
+// @Security
+// @Success 200 {object} api.CommonResponse "data.status 为 ok"
+// @Router /health [get]
+func health(c *gin.Context) {
+	Success(c, map[string]string{"status": "ok"})
+}
+
+// adminSession verifies the administrator token without issuing a session.
+// @Summary 验证管理员令牌并查询远控开关
+// @Tags system
+// @Produce json
+// @Success 200 {object} api.CommonResponse "data.control_enabled 为布尔值"
+// @Failure 401 {object} api.CommonResponse
+// @Router /admin/session [get]
+func adminSession(c *gin.Context) {
+	Success(c, gin.H{"control_enabled": service.ControlEnabled()})
 }
 
 func init() {

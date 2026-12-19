@@ -87,10 +87,12 @@
 用管理员令牌查询授权 42 并指定允许的服务。以下示例假设 `restart_process` 是适用且启用的服务。
 
 ```bash
-curl -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "${NEXUS_ADMIN_TOKEN:?}" |
+  curl -qfsS -H @- \
   http://localhost:8080/licenses/42/service-scope
 
-curl -X PUT -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "${NEXUS_ADMIN_TOKEN:?}" |
+  curl -qfsS -X PUT -H @- \
   -H 'Content-Type: application/json' \
   -d '{"mode":"allowlist","service_identifiers":["restart_process"]}' \
   http://localhost:8080/licenses/42/service-scope
