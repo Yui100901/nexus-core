@@ -42,7 +42,7 @@ type HeartbeatResult struct {
 func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*RegisterResult, error) {
 	deviceCode, licenseKey, productID, versionCode := cmd.DeviceCode, cmd.LicenseKey, cmd.ProductID, cmd.VersionCode
 	var result *RegisterResult
-	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := enrollmentTransaction(ctx, func(tx *gorm.DB) error {
 		//验证许可证产品支持
 		license, err := GetLicenseEntityByKey(ctx, tx, licenseKey)
 		if err != nil {
@@ -89,22 +89,11 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			return WrapInternal("get node failed", err)
 		}
 		if node == nil {
-			//创建节点
-			newNode := &model.Node{
-				DeviceCode: cmd.DeviceCode,
-				Status:     entity.NodeStatusNormal,
+			newNode := &model.Node{DeviceCode: deviceCode, Status: entity.NodeStatusNormal}
+			if err := createFreshNode(ctx, tx, newNode); err != nil {
+				return err
 			}
-			err = nodeRepo.Create(ctx, tx, newNode)
-			if err != nil {
-				return WrapInternal("create node failed", err)
-			}
-			metadata := string(newNode.Metadata)
-			node = &entity.Node{
-				ID:         newNode.ID,
-				DeviceCode: newNode.DeviceCode,
-				Status:     0,
-				Metadata:   &metadata,
-			}
+			node = ToEntityNode(newNode)
 		} else if node.Status == entity.NodeStatusForcedOffline {
 			if err := restoreNodeOnline(ctx, tx, node.ID, nil, "register_restore_online"); err != nil {
 				return err
@@ -156,12 +145,10 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			}
 			result.NodeToken = token
 		}
-		recordAuditLog(ctx, tx, "node", node.ID, "register", map[string]interface{}{
+		return recordAuditLog(ctx, tx, "node", node.ID, "register", map[string]interface{}{
 			"license_id": license.ID,
 			"product_id": productID,
 		})
-
-		return nil
 	}); err != nil {
 		return nil, err
 	}

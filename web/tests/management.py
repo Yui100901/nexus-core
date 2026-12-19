@@ -38,7 +38,7 @@ async def mock_page(ctx, page, handler, control=True):
                 return await route.fulfill(path=file)
             return await route.abort()
         headers = {'Access-Control-Allow-Origin': UI,
-                   'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
+                   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
                    'Access-Control-Allow-Headers': 'content-type, authorization'}
         if req.method == 'OPTIONS':
             return await route.fulfill(status=204, headers=headers)
@@ -47,6 +47,9 @@ async def mock_page(ctx, page, handler, control=True):
             data = {'control_enabled': control} if req.headers.get('authorization') == expected else 403
         else:
             data = await handler(req, url)
+        if data == 409:
+            return await route.fulfill(status=409, json={
+                'code': 409, 'message': 'node status does not allow this operation'}, headers=headers)
         if data in (401, 403):
             return await route.fulfill(status=data, json={'code': data}, headers=headers)
         await route.fulfill(json={'code': 200, 'data': data}, headers=headers)
@@ -243,6 +246,76 @@ async def check_nodes(ctx):
     assert len(writes) == 2
 
 
+async def check_node_status(ctx):
+    state = 0
+    writes = []
+
+    async def handler(req, url):
+        nonlocal state
+        if url.path == '/health':
+            return {'status': 'ok'}
+        if url.path == '/nodes':
+            return [{'id': 11, 'device_code': 'Device-11', 'status': state}]
+        if req.method == 'POST':
+            action = url.path.split('/')[-1]
+            writes.append(action)
+            if action == 'restore-online' and state == 2:
+                return 409
+            if action == 'force-offline':
+                assert req.post_data_json['reason'] == 'restart'
+            state = {'unban': 0, 'ban': 2, 'force-offline': 3, 'restore-online': 0}[action]
+        if req.method == 'DELETE':
+            assert url.path == '/node-cleanups/unbound'
+            return {'deleted': 0}
+        return {}
+
+    p = await mock_page(ctx, '/nodes', handler, control=False)
+    await login(p)
+    row = p.locator('tbody tr').filter(has_text='Device-11')
+    modal = p.locator('form.modal-panel')
+    actions = ('封禁', '强制下线', '恢复上线', '解封')
+
+    async def check(container, *expected):
+        for label in actions:
+            if label in expected:
+                await expect(button(container, label)).to_be_enabled()
+            else:
+                await expect(button(container, label)).to_have_count(0)
+
+    await check(row, '封禁', '强制下线')
+    await button(row, '编辑').click()
+    await check(modal, '封禁', '强制下线')
+    await modal.get_by_label('强制下线原因').fill('restart')
+    await button(modal, '强制下线').click()
+    await button(p, '确认下线').click()
+    await check(modal, '封禁', '恢复上线')
+    await check(row, '封禁', '恢复上线')
+
+    # A different admin bans the node while this dialog still offers restore.
+    state = 2
+    await button(modal, '恢复上线').click()
+    await expect(p.get_by_text('节点状态已变化，已刷新可用操作')).to_be_visible()
+    await check(row, '解封')
+    await check(modal, '解封')
+    await expect(button(modal, '绑定')).to_be_disabled()
+    await button(modal, '解封').click()
+    await check(modal, '封禁', '强制下线')
+    await check(row, '封禁', '强制下线')
+    await expect(modal.get_by_label('强制下线原因')).to_have_value('')
+    await button(modal, '清理无绑定节点').click()
+    await expect(p.get_by_role('dialog')).to_contain_text('历史审计记录会保留')
+    await button(p, '确认清理').click()
+    await expect(p.get_by_text('已清理 0 个无绑定节点')).to_be_visible()
+    await modal.get_by_title('关闭').click()
+    await button(row, '删除').click()
+    await expect(p.get_by_role('dialog')).to_contain_text('相同设备码可重新登记为新节点')
+    await button(p.get_by_role('dialog'), '取消').click()
+    await button(row, '封禁').click()
+    await button(p, '确认封禁').click()
+    await check(row, '解封')
+    assert writes == ['force-offline', 'restore-online', 'unban', 'ban']
+
+
 async def check_auth(ctx):
     calls = []
     expired = False
@@ -347,7 +420,7 @@ async def main():
     args = parser.parse_args()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=args.chromium)
-        for test in (check_environment, check_license_patch, check_nodes, check_auth, check_device_credentials):
+        for test in (check_environment, check_license_patch, check_nodes, check_node_status, check_auth, check_device_credentials):
             ctx = await browser.new_context(offline=True, service_workers='block',
                                             viewport={'width': 1600, 'height': 1100})
             ctx.set_default_timeout(5000)

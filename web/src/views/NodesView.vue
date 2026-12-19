@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { Ban, Edit3, Link2, Play, Plus, PowerOff, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, X } from 'lucide-vue-next';
 import { api, controlEnabled } from '../api/client';
 import type { ControlCommandData, NodeCapabilityData, NodeData } from '../api/types';
@@ -10,6 +10,8 @@ import { errorMessage, notifyError, notifySuccess } from '../composables/useToas
 import { controlCommandStatusLabel, enabledStatusLabel, prettyJson, nodeStatusLabel, statusTone } from '../utils/status';
 
 const loading = ref(false);
+const submitting = ref(false);
+let listRevision = 0;
 const error = ref('');
 const nodes = ref<NodeData[]>([]);
 const selected = ref<NodeData | null>(null);
@@ -23,8 +25,19 @@ const filters = reactive({ device_code: '', status: undefined as number | undefi
 const createForm = reactive({ device_code: 'demo-node-001', metadata: '{\n  "os": "windows"\n}' });
 const editForm = reactive({ id: 0, device_code: '', metadata: '{}' });
 const bindingForm = reactive({ node_id: 0, license_id: 1 });
-const banForm = reactive({ node_id: 0, reason: '' });
-const forceOfflineForm = reactive({ node_id: 0, reason: '' });
+const banReason = ref('');
+const offlineReason = ref('');
+const statusBusy = computed(() => submitting.value || loading.value || !!error.value);
+const statusActions = [
+  { key: 'ban', label: '封禁', icon: Ban, from: [0, 1, 3], style: 'danger-button' },
+  { key: 'unban', label: '解封', icon: ShieldCheck, from: [2], style: 'primary-button' },
+  { key: 'offline', label: '强制下线', icon: PowerOff, from: [0, 1], style: 'danger-button' },
+  { key: 'restore', label: '恢复上线', icon: RotateCcw, from: [3], style: 'primary-button' },
+] as const;
+
+function actionsFor(node: NodeData) {
+  return statusActions.filter(action => action.from.some(status => status === node.status));
+}
 const commandPayloads = ref<Record<number, string>>({});
 const commandResults = ref<Record<number, ControlCommandData | undefined>>({});
 const pendingCommands = reactive(new Set<number>());
@@ -37,24 +50,34 @@ const confirmDialog = reactive({
   action: null as null | (() => Promise<unknown>),
 });
 
-async function run(action: () => Promise<unknown>, refresh = false) {
-  error.value = '';
+async function run<T>(action: () => Promise<T>, success?: (data: T) => string) {
+  if (submitting.value) return false;
+  submitting.value = true;
   try {
-    await action();
-    if (refresh) await loadNodes();
-    notifySuccess();
+    const result = await action();
+    await loadNodes();
+    if (error.value) notifyError('操作已完成，但节点列表刷新失败，请手动刷新');
+    else notifySuccess(success?.(result));
     return true;
   } catch (err) {
-    notifyError(errorMessage(err));
+    const message = errorMessage(err);
+    await loadNodes();
+    if (message === 'node status does not allow this operation') {
+      notifyError(error.value ? '节点状态已变化，请手动刷新' : '节点状态已变化，已刷新可用操作');
+    } else {
+      notifyError(message);
+    }
     return false;
+  } finally {
+    submitting.value = false;
   }
 }
 
-function askConfirm(title: string, message: string, confirmLabel: string, action: () => Promise<unknown>) {
+function askConfirm<T>(title: string, message: string, confirmLabel: string, action: () => Promise<T>, success?: (data: T) => string) {
   confirmDialog.title = title;
   confirmDialog.message = message;
   confirmDialog.confirmLabel = confirmLabel;
-  confirmDialog.action = action;
+  confirmDialog.action = () => run(action, success);
   confirmDialog.open = true;
 }
 
@@ -66,23 +89,38 @@ function closeConfirm() {
 async function confirmDangerAction() {
   const action = confirmDialog.action;
   closeConfirm();
-  if (action) await run(action, true);
+  if (action) await action();
 }
 
 async function loadNodes() {
+  const revision = ++listRevision;
   loading.value = true;
   error.value = '';
   try {
-    nodes.value = await api.listNodes(filters);
-    await loadNodeServiceCounts();
+    const rows = await api.listNodes(filters);
+    if (revision !== listRevision) return;
+    nodes.value = rows;
+    if (selected.value) {
+      const fresh = rows.find(node => node.id === selected.value?.id);
+      if (!fresh) {
+        closeNodeDialog();
+      } else {
+        if (selected.value.status !== fresh.status) {
+          banReason.value = '';
+          offlineReason.value = '';
+        }
+        selected.value = fresh;
+      }
+    }
+    await loadNodeServiceCounts(revision);
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '加载失败';
+    if (revision === listRevision) error.value = errorMessage(err, '加载失败');
   } finally {
-    loading.value = false;
+    if (revision === listRevision) loading.value = false;
   }
 }
 
-async function loadNodeServiceCounts() {
+async function loadNodeServiceCounts(revision: number) {
   const nodeIDs = new Set(nodes.value.map((node) => node.id));
   for (const key of Object.keys(nodeServiceCounts)) {
     delete nodeServiceCounts[Number(key)];
@@ -90,12 +128,14 @@ async function loadNodeServiceCounts() {
   if (!nodeIDs.size || !controlEnabled.value) return;
   try {
     const capabilities = await api.listNodeCapabilities({ page: 1, page_size: 500 });
+    if (revision !== listRevision) return;
     for (const capability of capabilities) {
       if (nodeIDs.has(capability.node_id) && capability.status === 1) {
         nodeServiceCounts[capability.node_id] = (nodeServiceCounts[capability.node_id] || 0) + 1;
       }
     }
   } catch {
+    if (revision !== listRevision) return;
     for (const node of nodes.value) {
       nodeServiceCounts[node.id] = 0;
     }
@@ -146,7 +186,10 @@ function resetCapabilities() {
   serviceLoading.value = false;
 }
 
-onBeforeUnmount(resetCapabilities);
+onBeforeUnmount(() => {
+  listRevision++;
+  resetCapabilities();
+});
 
 async function loadNodeCapabilities() {
   resetCapabilities();
@@ -177,8 +220,8 @@ function fillNodeForms(node: NodeData) {
   editForm.device_code = node.device_code;
   editForm.metadata = prettyJson(node.metadata || '{}');
   bindingForm.node_id = node.id;
-  banForm.node_id = node.id;
-  forceOfflineForm.node_id = node.id;
+  banReason.value = '';
+  offlineReason.value = '';
 }
 
 function openNodeDialog(node: NodeData) {
@@ -194,13 +237,13 @@ function closeNodeDialog() {
 }
 
 async function createNode() {
-  const ok = await run(() => api.createNode({ device_code: createForm.device_code, metadata: createForm.metadata }), true);
+  const ok = await run(() => api.createNode({ device_code: createForm.device_code, metadata: createForm.metadata }));
   if (ok) showCreate.value = false;
 }
 
 async function saveNode() {
   const revision = capabilityRevision;
-  const ok = await run(() => api.updateNode(editForm.id, { device_code: editForm.device_code || null, metadata: editForm.metadata }), true);
+  const ok = await run(() => api.updateNode(editForm.id, { device_code: editForm.device_code || null, metadata: editForm.metadata }));
   if (ok && revision === capabilityRevision) closeNodeDialog();
 }
 
@@ -212,6 +255,7 @@ async function runCapability(capability: NodeCapabilityData, refresh = false) {
     notifyError('服务与当前节点不匹配，请刷新可用服务');
     return;
   }
+  if (!refresh && (selected.value?.status !== 0 || statusBusy.value)) return;
   const id = capability.id;
   const last = commandResults.value[id];
   if (pendingCommands.has(id) || (refresh && !last)) return;
@@ -242,16 +286,33 @@ async function runCapability(capability: NodeCapabilityData, refresh = false) {
   }
 }
 
-function confirmBanNode(nodeID: number, deviceCode?: string, reason?: string | null) {
-  askConfirm('封禁节点', `确认封禁节点${deviceCode ? `「${deviceCode}」` : ` #${nodeID}`}？封禁后该节点无法注册、心跳或执行控制命令。`, '确认封禁', () => api.banNode(nodeID, reason || null));
+function changeStatus(node: NodeData, action: typeof statusActions[number]['key'], inDialog = false) {
+  if (statusBusy.value || !actionsFor(node).some(item => item.key === action)) return;
+  const { id, device_code: code } = node;
+  switch (action) {
+    case 'ban': {
+      const reason = inDialog ? banReason.value.trim() : '';
+      askConfirm('封禁节点', `确认封禁节点「${code}」？显式解封前，该节点无法注册、发送心跳或执行控制命令。`, '确认封禁', () => api.banNode(id, reason || null));
+      break;
+    }
+    case 'offline': {
+      const reason = inDialog ? offlineReason.value.trim() : '';
+      askConfirm('强制下线节点', `确认强制下线节点「${code}」？节点重新注册或管理员恢复上线后，才能继续发送心跳。`, '确认下线', () => api.forceOfflineNode(id, reason || null));
+      break;
+    }
+    case 'unban':
+      void run(() => api.unbanNode(id));
+      break;
+    case 'restore':
+      void run(() => api.restoreOnlineNode(id));
+      break;
+  }
 }
 
-function confirmForceOfflineNode(nodeID: number, deviceCode?: string, reason?: string | null) {
-  askConfirm('强制下线节点', `确认强制下线节点${deviceCode ? `「${deviceCode}」` : ` #${nodeID}`}？下线后心跳会被拒绝，节点重新注册后才允许上线。`, '确认下线', () => api.forceOfflineNode(nodeID, reason || null));
-}
+const deletionPolicy = '历史审计记录会保留。相同设备码可重新登记为新节点，原有授权绑定、控制凭据、控制能力和待执行指令均不会继承。';
 
 function confirmDeleteNode(node: NodeData) {
-  askConfirm('删除节点', `确认删除节点「${node.device_code}」？该操作会删除节点及其绑定关系。`, '确认删除', () => api.deleteNode(node.id));
+  askConfirm('删除节点', `确认删除节点「${node.device_code}」？删除将解除该节点的全部绑定。${deletionPolicy}`, '确认删除', () => api.deleteNode(node.id));
 }
 
 function confirmUnbindNode(nodeID: number, licenseID: number) {
@@ -259,7 +320,8 @@ function confirmUnbindNode(nodeID: number, licenseID: number) {
 }
 
 function confirmCleanUnboundNodes() {
-  askConfirm('清理无绑定节点', '确认删除所有无绑定关系的节点？该操作不可撤销。', '确认清理', () => api.cleanUnboundNodes());
+  askConfirm('清理无绑定节点', `确认删除所有无有效绑定的节点？${deletionPolicy}`, '确认清理',
+    () => api.cleanUnboundNodes(), result => result?.deleted == null ? '清理已完成' : `已清理 ${result.deleted} 个无绑定节点`);
 }
 
 onMounted(loadNodes);
@@ -334,10 +396,10 @@ onMounted(loadNodes);
             <td>
               <div class="button-row wrap">
                 <button class="secondary-button" type="button" @click="openNodeDialog(node)"><Edit3 :size="15" /> 编辑</button>
-                <button class="danger-button" type="button" @click="confirmBanNode(node.id, node.device_code, null)"><Ban :size="15" /> 封禁</button>
-                <button class="primary-button" type="button" @click="run(() => api.unbanNode(node.id), true)"><ShieldCheck :size="15" /> 解封</button>
-                <button class="danger-button" type="button" @click="confirmForceOfflineNode(node.id, node.device_code, null)"><PowerOff :size="15" /> 强制下线</button>
-                <button class="primary-button" type="button" @click="run(() => api.restoreOnlineNode(node.id), true)"><RotateCcw :size="15" /> 恢复</button>
+                <button v-for="action in actionsFor(node)" :key="action.key" :class="action.style" type="button"
+                  :disabled="statusBusy" @click="changeStatus(node, action.key)">
+                  <component :is="action.icon" :size="15" /> {{ action.label }}
+                </button>
                 <button class="danger-button" type="button" @click="confirmDeleteNode(node)"><Trash2 :size="15" /> 删除</button>
               </div>
             </td>
@@ -349,7 +411,7 @@ onMounted(loadNodes);
       </table>
     </section>
 
-    <div v-if="nodeDialogOpen" class="modal-backdrop" @click.self="closeNodeDialog">
+    <div v-if="nodeDialogOpen && selected" class="modal-backdrop" @click.self="closeNodeDialog">
       <form class="modal-panel modal-panel-wide form-panel" @submit.prevent="saveNode">
         <div class="modal-head">
           <h2>编辑节点 #{{ editForm.id }}</h2>
@@ -359,18 +421,22 @@ onMounted(loadNodes);
         <JsonEditor v-model="editForm.metadata" :rows="7" />
 
         <div class="section-divider"></div>
-        <h2>绑定与状态</h2>
+        <div class="panel-head compact-head">
+          <h2>绑定与状态</h2>
+          <StatusBadge :label="nodeStatusLabel(selected.status)" :tone="statusTone(selected.status, 'node')" />
+        </div>
+        <p v-if="error" class="alert bad">{{ error }}</p>
         <label>License ID<input v-model.number="bindingForm.license_id" type="number" min="1" /></label>
-        <label>封禁原因<input v-model="banForm.reason" /></label>
-        <label>强制下线原因<input v-model="forceOfflineForm.reason" /></label>
+        <label v-if="actionsFor(selected).some(item => item.key === 'ban')">封禁原因<input v-model="banReason" /></label>
+        <label v-if="actionsFor(selected).some(item => item.key === 'offline')">强制下线原因<input v-model="offlineReason" /></label>
         <div class="button-row wrap">
           <button class="primary-button" type="submit"><Save :size="16" /> 保存修改</button>
-          <button class="primary-button" type="button" @click="run(() => api.bindNode(bindingForm.node_id, bindingForm.license_id), true)"><Link2 :size="16" /> 绑定</button>
+          <button class="primary-button" type="button" :disabled="statusBusy || selected.status !== 0" @click="run(() => api.bindNode(bindingForm.node_id, bindingForm.license_id))"><Link2 :size="16" /> 绑定</button>
           <button class="danger-button" type="button" @click="confirmUnbindNode(bindingForm.node_id, bindingForm.license_id)">解绑</button>
-          <button class="danger-button" type="button" @click="confirmBanNode(banForm.node_id, selected?.device_code, banForm.reason || null)"><Ban :size="16" /> 封禁</button>
-          <button class="primary-button" type="button" @click="run(() => api.unbanNode(banForm.node_id), true)"><ShieldCheck :size="16" /> 解封</button>
-          <button class="danger-button" type="button" @click="confirmForceOfflineNode(forceOfflineForm.node_id, selected?.device_code, forceOfflineForm.reason || null)"><PowerOff :size="16" /> 强制下线</button>
-          <button class="primary-button" type="button" @click="run(() => api.restoreOnlineNode(forceOfflineForm.node_id), true)"><RotateCcw :size="16" /> 恢复上线</button>
+          <button v-for="action in actionsFor(selected)" :key="action.key" :class="action.style" type="button"
+            :disabled="statusBusy" @click="changeStatus(selected, action.key, true)">
+            <component :is="action.icon" :size="16" /> {{ action.label }}
+          </button>
           <button class="danger-button" type="button" @click="confirmCleanUnboundNodes">清理无绑定节点</button>
         </div>
 
@@ -415,7 +481,7 @@ onMounted(loadNodes);
               </div>
 
               <div class="button-row wrap">
-                <button class="primary-button" type="button" :disabled="capability.status !== 1 || pendingCommands.has(capability.id)" @click="runCapability(capability)">
+                <button class="primary-button" type="button" :disabled="statusBusy || selected.status !== 0 || capability.status !== 1 || pendingCommands.has(capability.id)" @click="runCapability(capability)">
                   <Play :size="16" /> 调用服务
                 </button>
                 <button class="secondary-button" type="button" :disabled="!commandResults[capability.id] || pendingCommands.has(capability.id)" @click="runCapability(capability, true)">

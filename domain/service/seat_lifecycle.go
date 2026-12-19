@@ -42,6 +42,8 @@ func releaseAfterCommit(ctx context.Context, match seatMatch, change func(*gorm.
 	if err := global.DB.WithContext(ctx).Transaction(change); err != nil {
 		return err
 	}
-	monitor.GlobalMonitor.ReleaseMatching(match)
+	if match != nil {
+		monitor.GlobalMonitor.ReleaseMatching(match)
+	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"nexus-core/domain/entity"
 	"nexus-core/global"
 	"nexus-core/persistence/model"
 
@@ -109,6 +110,14 @@ func AutoMigrate(db *gorm.DB) {
 		&model.AuditLog{},
 	); err != nil {
 		panic(fmt.Sprintf("failed to automigrate database: %v", err))
+	}
+
+	// Older force-offline/restore writes changed status without removing
+	// banned_at. Explicit unban cleared it. Repair only those two live states.
+	if err := db.Model(&model.Node{}).
+		Where("banned_at IS NOT NULL AND status IN ?", []int{entity.NodeStatusNormal, entity.NodeStatusForcedOffline}).
+		Updates(map[string]interface{}{"status": entity.NodeStatusBanned, "forced_offline_at": nil, "forced_offline_reason": nil}).Error; err != nil {
+		panic(fmt.Sprintf("failed to restore node bans: %v", err))
 	}
 }
 

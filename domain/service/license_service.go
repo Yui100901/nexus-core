@@ -255,14 +255,15 @@ func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
 		if err != nil {
 			return WrapInternal("get license failed", err)
 		}
-		if err := tx.Where("license_id = ?", id).Delete(&model.NodeLicenseBinding{}).Error; err != nil {
+		if err := tx.Model(&model.NodeLicenseBinding{}).
+			Where("license_id = ? AND status = ?", id, entity.BindingStatusBound).
+			Updates(unbindFields()).Error; err != nil {
 			return WrapInternal("remove license bindings failed", err)
 		}
 		if err := resetLicenseNodeCount(ctx, tx, id); err != nil {
 			return WrapInternal("reset license node count failed", err)
 		}
-		recordAuditLog(ctx, tx, "license", id, "remove_bindings", nil)
-		return nil
+		return recordAuditLog(ctx, tx, "license", id, "remove_bindings", nil)
 	})
 }
 

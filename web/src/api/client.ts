@@ -235,7 +235,7 @@ export const api = {
     request<string>('/node-bindings', { method: 'POST', ...jsonBody({ node_id, license_id }) }),
   unbindNode: (node_id: number, license_id: number) =>
     request<void>('/node-bindings', { method: 'DELETE', ...jsonBody({ node_id, license_id }) }),
-  cleanUnboundNodes: () => request<void>('/node-cleanups/unbound', { method: 'DELETE' }),
+  cleanUnboundNodes: () => request<{ deleted: number }>('/node-cleanups/unbound', { method: 'DELETE' }),
 
   listControlServices: (query: { product_id?: number; page?: number; page_size?: number }) =>
     request<ControlServiceData[]>(withQuery('/control-services', query)),
