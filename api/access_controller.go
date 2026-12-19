@@ -1,6 +1,8 @@
 package api
 
 import (
+	"strings"
+
 	"nexus-core/api/dto"
 	"nexus-core/domain/service"
 
@@ -37,6 +39,7 @@ func (c *AccessController) RegisterRoutes(r *gin.Engine) {
 		g.POST("/register", c.Register)
 		g.POST("/heartbeat", c.Heartbeat)
 	}
+	r.DELETE("/node-bindings/session", c.RevokeSession)
 }
 
 // Register 自动注册
@@ -49,24 +52,34 @@ func (c *AccessController) RegisterRoutes(r *gin.Engine) {
 // @Param body body dto.RegisterCommand true "Register"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
+// @Failure 403 {object} api.CommonResponse
+// @Failure 404 {object} api.CommonResponse
+// @Failure 409 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /access/register [post]
 func (c *AccessController) Register(ctx *gin.Context) {
 	var cmd dto.RegisterCommand
 	if err := ctx.ShouldBindJSON(&cmd); err != nil {
-		BadRequest(ctx, err.Error())
+		accessFailure(ctx, service.ErrBadRequest(err.Error()))
 		return
 	}
 
+	token := bearerToken(ctx)
+	var sessionToken string
+	if strings.HasPrefix(token, service.SessionTokenPrefix) {
+		sessionToken, token = token, ""
+	}
 	res, err := c.as.Register(ctx.Request.Context(), service.AccessCommand{
-		NodeToken:   bearerToken(ctx),
-		DeviceCode:  cmd.DeviceCode,
-		LicenseKey:  cmd.LicenseKey,
-		ProductID:   cmd.ProductID,
-		VersionCode: cmd.VersionCode,
+		NodeToken:       token,
+		PreviousSession: sessionToken,
+		RequestSession:  cmd.RequestSession,
+		DeviceCode:      cmd.DeviceCode,
+		LicenseKey:      cmd.LicenseKey,
+		ProductID:       cmd.ProductID,
+		VersionCode:     cmd.VersionCode,
 	})
 	if err != nil {
-		HandleError(ctx, err)
+		accessFailure(ctx, err)
 		return
 	}
 
@@ -81,23 +94,69 @@ func (c *AccessController) Register(ctx *gin.Context) {
 // @Tags access
 // @Accept json
 // @Produce json
+// @Param Authorization header string false "Bearer access session when license_key is omitted"
 // @Param body body dto.HeartbeatCommand true "Heartbeat"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
+// @Failure 403 {object} api.CommonResponse
+// @Failure 404 {object} api.CommonResponse
+// @Failure 409 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
 // @Router /access/heartbeat [post]
 func (c *AccessController) Heartbeat(ctx *gin.Context) {
 	var cmd dto.HeartbeatCommand
 	if err := ctx.ShouldBindJSON(&cmd); err != nil {
-		BadRequest(ctx, err.Error())
+		accessFailure(ctx, service.ErrBadRequest(err.Error()))
 		return
 	}
 
-	res, err := c.as.Heartbeat(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, cmd.LicenseKey)
+	token := bearerToken(ctx)
+	if cmd.LicenseKey == "" && token == "" {
+		accessFailure(ctx, service.ErrBadRequest("license_key or access session required"))
+		return
+	}
+	var res *service.HeartbeatResult
+	var err error
+	if cmd.LicenseKey == "" {
+		res, err = c.as.HeartbeatSession(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, token)
+	} else {
+		// Legacy clients may send unrelated authorization headers with the key.
+		if strings.HasPrefix(token, service.SessionTokenPrefix) {
+			accessFailure(ctx, service.ErrBadRequest("provide either license_key or access session"))
+			return
+		}
+		res, err = c.as.Heartbeat(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, cmd.LicenseKey)
+	}
 	if err != nil {
-		HandleError(ctx, err)
+		accessFailure(ctx, err)
 		return
 	}
 
 	Success(ctx, res)
+}
+
+// RevokeSession 仅撤销指定绑定的短期接入会话。
+// @Summary Revoke one device access session
+// @Tags access
+// @Accept json
+// @Produce json
+// @Param Authorization header string true "Bearer administrator token"
+// @Param body body dto.UnbindCommand true "Target binding"
+// @Success 200 {object} api.CommonResponse
+// @Failure 400 {object} api.CommonResponse
+// @Failure 401 {object} api.CommonResponse
+// @Failure 404 {object} api.CommonResponse
+// @Failure 500 {object} api.CommonResponse
+// @Router /node-bindings/session [delete]
+func (c *AccessController) RevokeSession(ctx *gin.Context) {
+	var cmd dto.UnbindCommand
+	if err := ctx.ShouldBindJSON(&cmd); err != nil {
+		BadRequest(ctx, err.Error())
+		return
+	}
+	if err := c.as.RevokeSession(ctx.Request.Context(), cmd.NodeID, cmd.LicenseID); err != nil {
+		HandleError(ctx, err)
+		return
+	}
+	Success(ctx, nil)
 }

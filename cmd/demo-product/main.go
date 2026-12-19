@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,9 +16,10 @@ import (
 )
 
 type commonResponse struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
+	Code      int             `json:"code"`
+	Reason    string          `json:"reason"`
+	Retryable *bool           `json:"retryable"`
+	Data      json.RawMessage `json:"data"`
 }
 
 type productData struct {
@@ -41,25 +44,25 @@ type licenseData struct {
 }
 
 type registerResult struct {
-	NodeID             uint `json:"node_id"`
-	LicenseID          uint `json:"license_id"`
-	ProductID          uint `json:"product_id"`
-	LicenseStatus      int  `json:"license_status"`
-	MaxNodes           int  `json:"max_nodes"`
-	CurrentNodeCount   int  `json:"current_node_count"`
-	MaxConcurrent      int  `json:"max_concurrent"`
-	HeartbeatInterval  int  `json:"heartbeat_interval"`
-	BindingEstablished bool `json:"binding_established"`
+	entitlement
+	SessionToken       string `json:"session_token"`
+	LicenseStatus      int    `json:"license_status"`
+	MaxNodes           int    `json:"max_nodes"`
+	CurrentNodeCount   int    `json:"current_node_count"`
+	MaxConcurrent      int    `json:"max_concurrent"`
+	HeartbeatInterval  int    `json:"heartbeat_interval"`
+	BindingEstablished bool   `json:"binding_established"`
 }
 
 type heartbeatResult struct {
+	entitlement
 	Online bool `json:"online"`
 }
 
 type client struct {
-	nodeToken string
-	baseURL   string
-	http      *http.Client
+	sessionToken string
+	baseURL      string
+	http         *http.Client
 }
 
 func main() {
@@ -68,7 +71,7 @@ func main() {
 	versionCode := flag.String("version", "1.0.0", "demo product version")
 	deviceCode := flag.String("device", "demo-device-001", "demo node device code")
 	heartbeatCount := flag.Int("heartbeats", 3, "number of heartbeat requests to send")
-	heartbeatInterval := flag.Duration("heartbeat-interval", time.Second, "delay between heartbeat requests")
+	heartbeatInterval := flag.Duration("heartbeat-interval", 0, "test override for the server heartbeat interval")
 	maxNodes := flag.Int("max-nodes", 2, "license max bound nodes; 0 means unlimited")
 	maxConcurrent := flag.Int("max-concurrent", 1, "license max online concurrent nodes; 0 means unlimited")
 	validityHours := flag.Int("validity-hours", 24, "license validity hours after activation")
@@ -82,7 +85,8 @@ func main() {
 	c := client{
 		baseURL: strings.TrimRight(*baseURL, "/"),
 		http: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 
@@ -130,14 +134,19 @@ func (c client) run(productName, versionCode, deviceCode string, heartbeatCount 
 	fmt.Printf("created license: id=%d\n", license.ID)
 
 	register, err := postJSON[registerResult](c, "/access/register", map[string]interface{}{
-		"device_code":  deviceCode,
-		"license_key":  license.LicenseKey,
-		"product_id":   product.ID,
-		"version_code": versionCode,
+		"request_session": true,
+		"device_code":     deviceCode,
+		"license_key":     license.LicenseKey,
+		"product_id":      product.ID,
+		"version_code":    versionCode,
 	})
 	if err != nil {
 		return fmt.Errorf("register node: %w", err)
 	}
+	if register.SessionToken == "" || register.ProductID != product.ID || register.LicenseID != license.ID || !register.entitlement.valid() {
+		return errors.New("registration did not return a valid access session")
+	}
+	c.sessionToken = register.SessionToken
 	fmt.Printf(
 		"registered node: node_id=%d license_status=%d current_nodes=%d binding_created=%t\n",
 		register.NodeID,
@@ -146,26 +155,33 @@ func (c client) run(productName, versionCode, deviceCode string, heartbeatCount 
 		register.BindingEstablished,
 	)
 
-	for i := 1; i <= heartbeatCount; i++ {
-		heartbeat, err := postJSON[heartbeatResult](c, "/access/heartbeat", map[string]interface{}{
-			"device_code":  deviceCode,
-			"license_key":  license.LicenseKey,
-			"product_id":   product.ID,
-			"version_code": versionCode,
-		})
-		if err != nil {
-			return fmt.Errorf("heartbeat %d: %w", i, err)
-		}
-		fmt.Printf("heartbeat %d/%d: online=%t\n", i, heartbeatCount, heartbeat.Online)
-		if i < heartbeatCount {
-			time.Sleep(heartbeatInterval)
-		}
+	if heartbeatInterval == 0 {
+		heartbeatInterval = time.Duration(register.HeartbeatInterval) * time.Second
 	}
-
-	return nil
+	session := accessSession{client: c, current: register.entitlement, deviceCode: deviceCode, versionCode: versionCode}
+	confirmed := 0
+	loop := heartbeatLoop{
+		interval:   heartbeatInterval,
+		validUntil: register.deadline(),
+		wait:       waitFor,
+		send:       session.heartbeat,
+		onState: func(beat heartbeatResult) {
+			if !beat.Online {
+				fmt.Println("access paused pending server confirmation")
+				return
+			}
+			confirmed++
+			fmt.Printf("heartbeat %d/%d: online=true entitlement_version=%d\n", confirmed, heartbeatCount, beat.Version)
+		},
+	}
+	return loop.run(context.Background(), heartbeatCount)
 }
 
 func postJSON[T any](c client, path string, payload interface{}) (T, error) {
+	return postJSONContext[T](context.Background(), c, path, payload)
+}
+
+func postJSONContext[T any](ctx context.Context, c client, path string, payload interface{}) (T, error) {
 	var zero T
 
 	body, err := json.Marshal(payload)
@@ -173,32 +189,41 @@ func postJSON[T any](c client, path string, payload interface{}) (T, error) {
 		return zero, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return zero, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if err := demoauth.Authorize(req, path, c.nodeToken); err != nil {
+	if path == "/access/heartbeat" {
+		if c.sessionToken == "" {
+			return zero, errors.New("access session required")
+		}
+		req.Header.Set("Authorization", "Bearer "+c.sessionToken)
+	} else if err := demoauth.Authorize(req, path, ""); err != nil {
 		return zero, err
 	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return zero, err
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
+		return zero, &requestError{reason: "no_response", retry: true}
 	}
 	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return zero, err
+		if resp.StatusCode != http.StatusOK {
+			return zero, responseError(resp.StatusCode, commonResponse{})
+		}
+		return zero, &requestError{reason: "incomplete_response", retry: true}
 	}
-
 	var common commonResponse
 	if err := json.Unmarshal(raw, &common); err != nil {
-		return zero, fmt.Errorf("invalid response status=%d", resp.StatusCode)
+		return zero, responseError(resp.StatusCode, commonResponse{})
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || common.Code < 200 || common.Code >= 300 {
-		return zero, fmt.Errorf("status=%d code=%d", resp.StatusCode, common.Code)
+	if resp.StatusCode != http.StatusOK || common.Code != http.StatusOK {
+		return zero, responseError(resp.StatusCode, common)
 	}
 	if len(common.Data) == 0 || string(common.Data) == "null" || string(common.Data) == `""` {
 		return zero, nil
@@ -206,7 +231,7 @@ func postJSON[T any](c client, path string, payload interface{}) (T, error) {
 
 	var result T
 	if err := json.Unmarshal(common.Data, &result); err != nil {
-		return zero, fmt.Errorf("decode data: %w", err)
+		return zero, errors.New("invalid response data")
 	}
 	return result, nil
 }

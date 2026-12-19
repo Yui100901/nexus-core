@@ -9,7 +9,8 @@
 | 接口 | 要求 |
 | --- | --- |
 | `GET /health` | 公开健康检查 |
-| `POST /access/register` 和 `POST /access/heartbeat` | 设备码、License、产品和版本，按接入流程校验 |
+| `POST /access/register` | 设备码、License Key、产品和版本，可申请[短期接入会话](access-sessions.md) |
+| `POST /access/heartbeat` | 设备码、产品和版本，携带接入会话或原 License Key |
 | `POST /node-capabilities`、`GET /node-control/ws?node_id=…`、`POST /control-commands/:id/complete` | 已开启远控且持有对应绑定的节点令牌 |
 | 其他业务接口，包括兼容路由、控制服务管理、指令下发、审计和启用的 Swagger 路由 | 管理员令牌，控制相关入口还要求开启远控 |
 

@@ -85,7 +85,25 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 		return nil, ErrBadRequest("no node fields to update")
 	}
 
-	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	changed := false
+	match := func(key *monitor.OnlineNodeKey) bool { return changed && key.NodeID == cmd.ID }
+	if err := releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
+		if cmd.DeviceCode != nil {
+			var before model.Node
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "device_code").First(&before, cmd.ID).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound("node not found")
+			}
+			if err != nil {
+				return WrapInternal("get previous device code failed", err)
+			}
+			changed = before.DeviceCode != updates["device_code"]
+			if changed {
+				if err := clearAccessSessions(tx.Where("node_id = ?", cmd.ID)); err != nil {
+					return err
+				}
+			}
+		}
 		result := tx.Model(&model.Node{}).Where("id = ?", cmd.ID).Updates(updates)
 		if result.Error != nil {
 			return WrapInternal("update node failed", result.Error)
@@ -94,7 +112,7 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 			return ErrNotFound("node not found")
 		}
 		return recordAuditLog(ctx, tx, "node", cmd.ID, "update", map[string]any{
-			"device_code_changed": cmd.DeviceCode != nil, "metadata_changed": cmd.Metadata != nil,
+			"device_code_changed": changed, "metadata_changed": cmd.Metadata != nil,
 		})
 	}); err != nil {
 		return nil, err
@@ -286,6 +304,11 @@ func transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusComman
 		return ErrConflict("node status does not allow this operation")
 	}
 
+	if action == "ban" || action == "force_offline" {
+		if err := clearAccessSessions(tx.Where("node_id = ?", cmd.NodeID)); err != nil {
+			return err
+		}
+	}
 	return recordAuditLog(ctx, tx, "node", cmd.NodeID, action, map[string]any{
 		"previous_status": before.Status, "status": updates["status"], "reason": reason,
 	})

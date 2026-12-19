@@ -1,6 +1,6 @@
 # License Key 交付与接口迁移
 
-已签发的 Key 无需转换。客户端继续向 `POST /access/register` 和 `POST /access/heartbeat` 的 JSON 请求体提交原 `license_key`。注册响应改为返回 `license_id` 和 `license_key_hint`，客户端应从自己的安全存储读取原 Key。
+已签发的 Key 无需转换。新客户端可在注册后使用[短期接入会话](access-sessions.md)发送心跳。旧客户端继续向 `POST /access/register` 和 `POST /access/heartbeat` 的 JSON 请求体提交原 `license_key`。注册响应改为返回 `license_id` 和 `license_key_hint`，客户端应从自己的安全存储读取原 Key。
 
 ## 发放与后续管理
 

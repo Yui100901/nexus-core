@@ -148,6 +148,9 @@ func (s *LicenseService) RevokeLicense(ctx context.Context, licenseID uint) erro
 			}
 			return nil
 		}
+		if err := clearAccessSessions(tx.Where("license_id = ?", licenseID)); err != nil {
+			return err
+		}
 		return recordAuditLog(ctx, tx, "license", licenseID, "revoke", nil)
 	})
 }
