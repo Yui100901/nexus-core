@@ -239,8 +239,8 @@ control:
     } else {
         Write-Host ""
         Write-Host "MQTT broker configured for server startup: $MqttBrokerUrl"
-        Write-Host "Note: command publish/subscribe acceptance still requires an external MQTT subscriber."
     }
+    Write-Host "For isolated MQTT publish/subscribe and receipt acceptance, see docs/mqtt-integration.md."
 
     Write-Host ""
     Write-Host "release validation passed"
