@@ -86,8 +86,11 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 
 	// Read the optimistic snapshot before locking. Like revocation, only the
 	// committing write and its change to the monitor must exclude heartbeats.
-	seatLifecycle.Lock()
-	defer seatLifecycle.Unlock()
+	unlock, err := lockLicense(ctx, cmd.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	now := time.Now()
 	license := ToEntityLicense(row)
 	wasExpired := row.ExpiredAt != nil && !row.ExpiredAt.After(now)

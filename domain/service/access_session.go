@@ -56,42 +56,40 @@ func issueAccessSession(tx *gorm.DB, result *RegisterResult, previous string) er
 	return nil
 }
 
-// Resolve the license from the session's exact binding, never from the
-// caller's device code alone. The paired node is checked again on admission.
-func heartbeatLicense(ctx context.Context, db *gorm.DB, productID uint, licenseKey, token string) (*entity.License, error) {
+// Resolve only the lock identity. Read the actual grant under its slot, since
+// renewal, registration or a downgrade may commit while admission is waiting.
+func licenseIDForKey(db *gorm.DB, key string) (uint, error) {
+	var license model.License
+	err := db.Select("id").Where("license_key = ?", key).Take(&license).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, accessDenied(ErrorKindBadRequest, "license_invalid", "invalid license")
+	}
+	if err != nil {
+		return 0, WrapInternal("get license failed", err)
+	}
+	return license.ID, nil
+}
+
+func heartbeatLicenseID(db *gorm.DB, productID uint, licenseKey, token string) (uint, error) {
 	if token == "" {
 		if licenseKey == "" {
-			return nil, ErrBadRequest("license_key or access session required")
+			return 0, ErrBadRequest("license_key or access session required")
 		}
-		license, err := GetLicenseEntityByKey(ctx, db, licenseKey)
-		if err != nil {
-			return nil, WrapInternal("get license failed", err)
-		}
-		if license == nil {
-			return nil, accessDenied(ErrorKindBadRequest, "license_invalid", "invalid license")
-		}
-		return license, nil
+		return licenseIDForKey(db, licenseKey)
 	}
 	if licenseKey != "" || !strings.HasPrefix(token, SessionTokenPrefix) {
-		return nil, invalidAccessSession()
+		return 0, invalidAccessSession()
 	}
 	var binding model.NodeLicenseBinding
 	err := db.Select("license_id").Where("session_token_hash = ? AND session_expires_ns > ? AND product_id = ? AND status = ?",
 		sessionDigest(token), time.Now().UnixNano(), productID, entity.BindingStatusBound).Take(&binding).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, invalidAccessSession()
+		return 0, invalidAccessSession()
 	}
 	if err != nil {
-		return nil, WrapInternal("get access session failed", err)
+		return 0, WrapInternal("get access session failed", err)
 	}
-	license, err := GetLicenseEntityByID(ctx, db, binding.LicenseID)
-	if err != nil {
-		return nil, WrapInternal("get license failed", err)
-	}
-	if license == nil {
-		return nil, invalidAccessSession()
-	}
-	return license, nil
+	return binding.LicenseID, nil
 }
 
 // Sliding idle timeout. Retry with the same bearer if a response is lost.
@@ -146,7 +144,7 @@ func (s *AccessService) RevokeSession(ctx context.Context, nodeID, licenseID uin
 	}
 	revoked := false
 	match := func(k *monitor.OnlineNodeKey) bool { return revoked && k.NodeID == nodeID && k.LicenseID == licenseID }
-	return releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
+	return changeLicenseSeats(ctx, licenseID, match, func(tx *gorm.DB) error {
 		var binding model.NodeLicenseBinding
 		err := tx.Where("node_id = ? AND license_id = ? AND status = ?", nodeID, licenseID, entity.BindingStatusBound).Take(&binding).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {

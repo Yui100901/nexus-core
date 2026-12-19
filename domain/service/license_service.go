@@ -132,7 +132,7 @@ func (s *LicenseService) ForceOfflineLicense(ctx context.Context, licenseID uint
 	if licenseID == 0 {
 		return ErrBadRequest("id is required")
 	}
-	return releaseAfterCommit(ctx, licenseSeats(licenseID), func(tx *gorm.DB) error {
+	return changeLicenseSeats(ctx, licenseID, licenseSeats(licenseID), func(tx *gorm.DB) error {
 		var license model.License
 		err := tx.Select("id").Take(&license, licenseID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -167,7 +167,7 @@ func (s *LicenseService) ForceOfflineLicense(ctx context.Context, licenseID uint
 
 // RevokeLicense 吊销与审计同事务提交，保留任何已经提交的时长变更。
 func (s *LicenseService) RevokeLicense(ctx context.Context, licenseID uint) error {
-	return releaseAfterCommit(ctx, licenseSeats(licenseID), func(tx *gorm.DB) error {
+	return changeLicenseSeats(ctx, licenseID, licenseSeats(licenseID), func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).Where("id = ? AND status <> ?", licenseID, entity.StatusRevoked).
 			Updates(map[string]any{
 				"status":            entity.StatusRevoked,
@@ -221,6 +221,11 @@ func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseC
 		}
 	}
 
+	unlock, err := lockLicense(ctx, cmd.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	err = db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).
 			Where("id = ? AND lifecycle_version = ? AND status = ?", license.ID, license.LifecycleVersion, entity.StatusRevoked).
@@ -296,11 +301,14 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 	limit := 0
 	if cmd.MaxConcurrent != nil {
 		limit = *cmd.MaxConcurrent
-		seatLifecycle.Lock()
-		defer seatLifecycle.Unlock()
 	}
+	unlock, err := lockLicense(ctx, cmd.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	shared := global.DatabaseSeatsEnabled()
-	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).Where("id = ?", cmd.ID).Updates(updates)
 		if result.Error != nil {
 			return WrapInternal("update license failed", result.Error)
@@ -331,7 +339,7 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 
 // RemoveBindings 移除许可证的所有绑定关系
 func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
-	return releaseAfterCommit(ctx, licenseSeats(id), func(tx *gorm.DB) error {
+	return changeLicenseSeats(ctx, id, licenseSeats(id), func(tx *gorm.DB) error {
 		var license model.License
 		err := tx.Where("id = ?", id).First(&license).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -357,7 +365,7 @@ func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
 
 // DeleteLicense 删除许可证
 func (s *LicenseService) DeleteLicense(ctx context.Context, id uint) error {
-	return releaseAfterCommit(ctx, licenseSeats(id), func(tx *gorm.DB) error {
+	return changeLicenseSeats(ctx, id, licenseSeats(id), func(tx *gorm.DB) error {
 		var before model.License
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "product_id", "status", "expired_at", "current_node_count").First(&before, id).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {

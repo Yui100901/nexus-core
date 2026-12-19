@@ -42,7 +42,7 @@ func (s *NodeService) CreateNode(ctx context.Context, cmd CreateNodeCommand) (*N
 		Metadata:   metadata,
 		Status:     entity.NodeStatusNormal,
 	}
-	if err := enrollmentTransaction(ctx, func(tx *gorm.DB) error {
+	if err := releaseAfterCommit(ctx, nil, func(tx *gorm.DB) error {
 		if err := createFreshNode(ctx, tx, n); err != nil {
 			return err
 		}
@@ -320,7 +320,7 @@ func transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusComman
 func (s *NodeService) AddBinding(ctx context.Context, cmd AddBindingCommand) error {
 	nodeID, licenseID := cmd.NodeID, cmd.LicenseID
 
-	return enrollmentTransaction(ctx, func(tx *gorm.DB) error {
+	return changeLicenseSeats(ctx, licenseID, nil, func(tx *gorm.DB) error {
 		// 检查 License 是否存在
 		var pLicense model.License
 		if err := tx.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
@@ -367,7 +367,7 @@ func (s *NodeService) AddBinding(ctx context.Context, cmd AddBindingCommand) err
 
 func (s *NodeService) AutoBind(ctx context.Context, cmd AutoBindCommand) error {
 	deviceCode, licenseID := cmd.DeviceCode, cmd.LicenseID
-	return enrollmentTransaction(ctx, func(tx *gorm.DB) error {
+	return enrollmentTransaction(ctx, licenseID, deviceCode, func(tx *gorm.DB) error {
 		// 检查 License 是否存在
 		license, err := GetLicenseEntityByID(ctx, tx, licenseID)
 		if err != nil {
@@ -416,7 +416,7 @@ func (s *NodeService) UnbindByID(ctx context.Context, cmd UnbindCommand) error {
 	match := func(key *monitor.OnlineNodeKey) bool {
 		return key.NodeID == nodeID && key.LicenseID == licenseID
 	}
-	return releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
+	return changeLicenseSeats(ctx, licenseID, match, func(tx *gorm.DB) error {
 		// 查找是否已有绑定关系
 		var binding model.NodeLicenseBinding
 		err := tx.Where("node_id = ? AND license_id = ?", nodeID, licenseID).

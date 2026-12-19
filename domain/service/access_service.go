@@ -49,14 +49,18 @@ type HeartbeatResult struct {
 // 绑定成功后激活许可证
 func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*RegisterResult, error) {
 	deviceCode, licenseKey, productID, versionCode := cmd.DeviceCode, cmd.LicenseKey, cmd.ProductID, cmd.VersionCode
+	licenseID, err := licenseIDForKey(global.DB.WithContext(ctx), licenseKey)
+	if err != nil {
+		return nil, err
+	}
 	var result *RegisterResult
-	if err := enrollmentTransaction(ctx, func(tx *gorm.DB) error {
+	if err := enrollmentTransaction(ctx, licenseID, deviceCode, func(tx *gorm.DB) error {
 		//验证许可证产品支持
 		license, err := GetLicenseEntityByKey(ctx, tx, licenseKey)
 		if err != nil {
 			return WrapInternal("get license failed", err)
 		}
-		if license == nil {
+		if license == nil || license.ID != licenseID {
 			return accessDenied(ErrorKindBadRequest, "license_invalid", "invalid license")
 		}
 		if license.ProductID != productID {
@@ -273,20 +277,28 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil, accessDenied(ErrorKindBadRequest, "version_unsupported", "product version not supported")
 	}
 
-	license, err := heartbeatLicense(ctx, db, productID, licenseKey, sessionToken)
+	licenseID, err := heartbeatLicenseID(db, productID, licenseKey, sessionToken)
 	if err != nil {
 		return nil, err
 	}
+	release, err := seatAdmissions.acquire(ctx, licenseID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
+	license, err := GetLicenseEntityByID(ctx, db, licenseID)
+	if err != nil {
+		return nil, WrapInternal("get license failed", err)
+	}
+	if license == nil || (sessionToken == "" && license.LicenseKey != licenseKey) {
+		if sessionToken != "" {
+			return nil, invalidAccessSession()
+		}
+		return nil, accessDenied(ErrorKindBadRequest, "license_invalid", "invalid license")
+	}
 	if license.ProductID != productID {
 		return nil, accessDenied(ErrorKindForbidden, "product_mismatch", "product not supported")
-	}
-
-	admission := &seatAdmissions[license.ID%uint(len(seatAdmissions))]
-	admission.Lock()
-	defer admission.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
 	}
 
 	if err := requireHeartbeatLicense(license, time.Now()); err != nil {

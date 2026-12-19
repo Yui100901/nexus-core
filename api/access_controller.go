@@ -12,10 +12,11 @@ import (
 // AccessController 处理客户端心跳请求
 // 负责验证许可证、管理节点绑定和控制并发访问
 type AccessController struct {
-	ls *service.LicenseService // 许可证服务，处理许可证验证和激活
-	ns *service.NodeService    // 节点服务，管理节点创建和绑定
-	ps *service.ProductService // 产品服务，处理产品版本验证
-	as *service.AccessService  // 新增：业务服务层
+	gate *accessGate
+	ls   *service.LicenseService // 许可证服务，处理许可证验证和激活
+	ns   *service.NodeService    // 节点服务，管理节点创建和绑定
+	ps   *service.ProductService // 产品服务，处理产品版本验证
+	as   *service.AccessService  // 新增：业务服务层
 }
 
 // NewAccessController 创建新的访问控制器实例
@@ -25,10 +26,11 @@ func NewAccessController() *AccessController {
 	ps := service.NewProductService()
 	as := service.NewAccessService(ls, ns, ps)
 	return &AccessController{
-		ls: ls,
-		ns: ns,
-		ps: ps,
-		as: as,
+		gate: newAccessGate(),
+		ls:   ls,
+		ns:   ns,
+		ps:   ps,
+		as:   as,
 	}
 }
 
@@ -56,6 +58,7 @@ func (c *AccessController) RegisterRoutes(r *gin.Engine) {
 // @Failure 404 {object} api.CommonResponse
 // @Failure 409 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
+// @Failure 503 {object} api.CommonResponse
 // @Router /access/register [post]
 func (c *AccessController) Register(ctx *gin.Context) {
 	var cmd dto.RegisterCommand
@@ -69,21 +72,17 @@ func (c *AccessController) Register(ctx *gin.Context) {
 	if strings.HasPrefix(token, service.SessionTokenPrefix) {
 		sessionToken, token = token, ""
 	}
-	res, err := c.as.Register(ctx.Request.Context(), service.AccessCommand{
-		NodeToken:       token,
-		PreviousSession: sessionToken,
-		RequestSession:  cmd.RequestSession,
-		DeviceCode:      cmd.DeviceCode,
-		LicenseKey:      cmd.LicenseKey,
-		ProductID:       cmd.ProductID,
-		VersionCode:     cmd.VersionCode,
+	c.gate.serve(ctx, func() (any, error) {
+		return c.as.Register(ctx.Request.Context(), service.AccessCommand{
+			NodeToken:       token,
+			PreviousSession: sessionToken,
+			RequestSession:  cmd.RequestSession,
+			DeviceCode:      cmd.DeviceCode,
+			LicenseKey:      cmd.LicenseKey,
+			ProductID:       cmd.ProductID,
+			VersionCode:     cmd.VersionCode,
+		})
 	})
-	if err != nil {
-		accessFailure(ctx, err)
-		return
-	}
-
-	Success(ctx, res)
 }
 
 // Heartbeat 现在也很薄
@@ -102,6 +101,7 @@ func (c *AccessController) Register(ctx *gin.Context) {
 // @Failure 404 {object} api.CommonResponse
 // @Failure 409 {object} api.CommonResponse
 // @Failure 500 {object} api.CommonResponse
+// @Failure 503 {object} api.CommonResponse
 // @Router /access/heartbeat [post]
 func (c *AccessController) Heartbeat(ctx *gin.Context) {
 	var cmd dto.HeartbeatCommand
@@ -115,24 +115,17 @@ func (c *AccessController) Heartbeat(ctx *gin.Context) {
 		accessFailure(ctx, service.ErrBadRequest("license_key or access session required"))
 		return
 	}
-	var res *service.HeartbeatResult
-	var err error
-	if cmd.LicenseKey == "" {
-		res, err = c.as.HeartbeatSession(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, token)
-	} else {
-		// Legacy clients may send unrelated authorization headers with the key.
-		if strings.HasPrefix(token, service.SessionTokenPrefix) {
-			accessFailure(ctx, service.ErrBadRequest("provide either license_key or access session"))
-			return
-		}
-		res, err = c.as.Heartbeat(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, cmd.LicenseKey)
-	}
-	if err != nil {
-		accessFailure(ctx, err)
+	// Legacy clients may send unrelated authorization headers with the key.
+	if cmd.LicenseKey != "" && strings.HasPrefix(token, service.SessionTokenPrefix) {
+		accessFailure(ctx, service.ErrBadRequest("provide either license_key or access session"))
 		return
 	}
-
-	Success(ctx, res)
+	c.gate.serve(ctx, func() (any, error) {
+		if cmd.LicenseKey == "" {
+			return c.as.HeartbeatSession(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, token)
+		}
+		return c.as.Heartbeat(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, cmd.LicenseKey)
+	})
 }
 
 // RevokeSession 仅撤销指定绑定的短期接入会话。

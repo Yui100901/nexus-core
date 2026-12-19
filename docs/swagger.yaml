@@ -1126,6 +1126,10 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/api.CommonResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
       summary: Client heartbeat
       tags:
       - access
@@ -1166,6 +1170,10 @@ paths:
             $ref: '#/definitions/api.CommonResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "503":
+          description: Service Unavailable
           schema:
             $ref: '#/definitions/api.CommonResponse'
       summary: Client auto bind
