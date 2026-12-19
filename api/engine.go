@@ -23,16 +23,20 @@ var WebEngine *gin.Engine
 // NewServer 创建并配置Gin服务器引擎
 // 包括跨域配置、请求ID中间件和简单日志中间件
 func NewServer() *gin.Engine {
-	r := gin.Default()
+	r := gin.New()
+	// Never redirect a legacy path containing a credential or log raw URLs.
+	r.RedirectTrailingSlash = false
 	r.Use(CorsMiddleware())
-	// simple logger
+	// Log the registered route template only, including for retired URLs.
 	r.Use(func(c *gin.Context) {
 		start := time.Now()
 		c.Next()
 		latency := time.Since(start)
 		status := c.Writer.Status()
-		fmt.Printf("%s %s %d %s\n", c.Request.Method, c.Request.URL.Path, status, latency)
+		fmt.Fprintf(gin.DefaultWriter, "%s %s %d %s\n", c.Request.Method, c.FullPath(), status, latency)
 	})
+	// Gin's default recovery dumps headers, URLs and panic values.
+	r.Use(gin.RecoveryWithWriter(nil))
 	return r
 }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"nexus-core/api/dto"
 	"nexus-core/domain/service"
 
@@ -29,6 +30,7 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 	{
 		licenses.POST("", c.CreateLicense)
 		licenses.POST("/batch", c.BatchCreateLicenses)
+		licenses.POST("/lookup", c.GetByKey)
 		licenses.GET("", c.ListLicenses)
 		licenses.GET("/:id", c.GetByID)
 		licenses.PATCH("/:id", c.UpdateLicense)
@@ -38,14 +40,14 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 		licenses.POST("/:id/renew", c.RenewLicense)
 		licenses.DELETE("/:id/bindings", c.CleanLicenseBindings)
 	}
-	r.GET("/license-keys/:key", c.GetByKey)
+	r.GET("/license-keys/:key", retiredLicenseKeyURL)
 	r.DELETE("/license-cleanups/invalid", c.CleanInvalidLicense)
 
 	licenseGroup := r.Group("/license")
 	{
-		licenseGroup.POST("/createLicense", c.CreateLicense)               // 创建单个许可证
-		licenseGroup.GET("/getByID", c.GetByID)                            // 根据ID查询许可证
-		licenseGroup.GET("/getByKey", c.GetByKey)                          // 根据许可证密钥查询
+		licenseGroup.POST("/createLicense", c.CreateLicense) // 创建单个许可证
+		licenseGroup.GET("/getByID", c.GetByID)              // 根据ID查询许可证
+		licenseGroup.GET("/getByKey", retiredLicenseKeyURL)
 		licenseGroup.POST("/revokeLicense", c.RevokeLicense)               // 吊销许可证
 		licenseGroup.POST("/renewLicense", c.RenewLicense)                 // 续期
 		licenseGroup.POST("/deleteLicense", c.DeleteLicense)               // 删除许可证
@@ -62,7 +64,7 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 // @Produce json
 // @Param product_id query uint false "Product ID"
 // @Param status query int false "License status"
-// @Param license_key query string false "License key fuzzy filter"
+// @Param license_key_suffix query string false "Last 1 to 4 alphanumeric characters"
 // @Param page query int false "Page"
 // @Param page_size query int false "Page Size"
 // @Param limit query int false "Limit"
@@ -71,6 +73,10 @@ func (c *LicenseController) RegisterRoutes(r *gin.Engine) {
 // @Failure 500 {object} api.CommonResponse
 // @Router /licenses [get]
 func (c *LicenseController) ListLicenses(ctx *gin.Context) {
+	if _, found := ctx.GetQuery("license_key"); found {
+		retiredLicenseKeyURL(ctx)
+		return
+	}
 	page, err := PaginationQuery(ctx)
 	if err != nil {
 		BadRequest(ctx, err.Error())
@@ -87,11 +93,11 @@ func (c *LicenseController) ListLicenses(ctx *gin.Context) {
 		return
 	}
 	data, err := c.ls.ListLicenses(ctx.Request.Context(), service.ListLicensesCommand{
-		ProductID:  productID,
-		Status:     status,
-		LicenseKey: StringQuery(ctx, "license_key"),
-		Limit:      page.Limit,
-		Offset:     page.Offset,
+		ProductID:        productID,
+		Status:           status,
+		LicenseKeySuffix: StringQuery(ctx, "license_key_suffix"),
+		Limit:            page.Limit,
+		Offset:           page.Offset,
 	})
 	if err != nil {
 		HandleError(ctx, err)
@@ -112,6 +118,7 @@ func (c *LicenseController) ListLicenses(ctx *gin.Context) {
 // @Failure 500 {object} api.CommonResponse
 // @Router /licenses [post]
 func (c *LicenseController) CreateLicense(ctx *gin.Context) {
+	ctx.Header("Cache-Control", "no-store")
 	var cmd dto.CreateLicenseCommand
 	if err := ctx.ShouldBindJSON(&cmd); err != nil {
 		BadRequest(ctx, err.Error())
@@ -156,31 +163,29 @@ func (c *LicenseController) GetByID(ctx *gin.Context) {
 	Success(ctx, license)
 }
 
-// GetByKey 根据 Key 获取 License（Query 参数传递）
+func retiredLicenseKeyURL(ctx *gin.Context) {
+	ctx.Header("Cache-Control", "no-store")
+	JSON(ctx, http.StatusGone, http.StatusGone, "use POST /licenses/lookup with license_key in the JSON body", nil)
+}
+
+// GetByKey 根据请求体中的 Key 获取脱敏的 License
 // @Summary Get license by key
 // @Tags licenses
 // @Accept json
 // @Produce json
-// @Param key query string true "License Key"
+// @Param body body dto.LookupLicenseCommand true "License lookup"
 // @Success 200 {object} api.CommonResponse
 // @Failure 400 {object} api.CommonResponse
 // @Failure 404 {object} api.CommonResponse
-// @Router /license-keys/{key} [get]
+// @Router /licenses/lookup [post]
 func (c *LicenseController) GetByKey(ctx *gin.Context) {
-	// 获取 query 参数
-	key := ctx.Param("key")
-	if key == "" {
-		key = ctx.Query("key")
-	}
-	if key == "" {
-		key = ctx.Query("deviceCode")
-	}
-	if key == "" {
-		BadRequest(ctx, "key is required")
+	ctx.Header("Cache-Control", "no-store")
+	var cmd dto.LookupLicenseCommand
+	if err := ctx.ShouldBindJSON(&cmd); err != nil {
+		BadRequest(ctx, "license_key is required")
 		return
 	}
-
-	license, err := c.ls.GetLicenseDataByKey(ctx.Request.Context(), key)
+	license, err := c.ls.GetLicenseDataByKey(ctx.Request.Context(), cmd.LicenseKey)
 	if err != nil {
 		HandleError(ctx, err)
 		return
@@ -377,6 +382,7 @@ func (c *LicenseController) DeleteLicense(ctx *gin.Context) {
 // @Failure 500 {object} api.CommonResponse
 // @Router /licenses/batch [post]
 func (c *LicenseController) BatchCreateLicenses(ctx *gin.Context) {
+	ctx.Header("Cache-Control", "no-store")
 	var cmd dto.BatchCreateLicenseCommand
 	if err := ctx.ShouldBindJSON(&cmd); err != nil {
 		BadRequest(ctx, err.Error())

@@ -25,7 +25,7 @@ type flowFixture struct {
 	nodeService    *NodeService
 	accessService  *AccessService
 	product        *ProductData
-	license        *LicenseData
+	license        *IssuedLicenseData
 }
 
 func newFlowFixture(t *testing.T, maxNodes int, maxConcurrent int, validityHours int) *flowFixture {

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { onMounted, onUnmounted, reactive, ref } from 'vue';
 import { Copy, Edit3, KeyRound, Plus, RefreshCw, Save, Trash2, X } from 'lucide-vue-next';
 import { api } from '../api/client';
-import type { LicenseData } from '../api/types';
+import type { IssuedLicenseData, LicenseData } from '../api/types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import { errorMessage, notifyError, notifySuccess } from '../composables/useToast';
@@ -13,12 +13,14 @@ const error = ref('');
 const licenses = ref<LicenseData[]>([]);
 const selected = ref<LicenseData | null>(null);
 const showCreate = ref(false);
+const issuing = ref(false);
+const issued = ref<Array<Pick<IssuedLicenseData, 'id' | 'license_key'>>>([]);
 const licenseDialogOpen = ref(false);
 
 const filters = reactive({
   product_id: undefined as number | undefined,
   status: undefined as number | undefined,
-  license_key: '',
+  license_key_suffix: '',
   page: 1,
   page_size: 20,
 });
@@ -94,13 +96,37 @@ function closeLicenseDialog() {
 }
 
 async function copyKey(key: string) {
-  await navigator.clipboard.writeText(key);
-  notifySuccess('License Key 已复制');
+  try {
+    await navigator.clipboard.writeText(key);
+    notifySuccess('License Key 已复制');
+  } catch {
+    notifyError('无法访问剪贴板，请选中并手动复制');
+  }
 }
 
-async function createLicense() {
-  const ok = await run(() => api.createLicense({ ...createForm, remark: createForm.remark || null }), true);
-  if (ok) showCreate.value = false;
+function copyAllIssued() {
+  return copyKey(issued.value.map(({ id, license_key }) => `${id}\t${license_key}`).join('\n'));
+}
+
+function clearIssued() {
+  issued.value = [];
+}
+
+async function createLicense(batch = false) {
+  if (issuing.value || issued.value.length) return;
+  issuing.value = true;
+  try {
+    const results = batch
+      ? await api.batchCreateLicenses({ ...batchForm, remark: batchForm.remark || null })
+      : [await api.createLicense({ ...createForm, remark: createForm.remark || null })];
+    issued.value = results.map(({ id, license_key }) => ({ id, license_key }));
+    showCreate.value = false;
+    await loadLicenses();
+  } catch (err) {
+    notifyError(errorMessage(err));
+  } finally {
+    issuing.value = false;
+  }
 }
 
 async function saveLicense() {
@@ -129,7 +155,14 @@ function confirmCleanInvalidLicenses() {
   askConfirm('清理无效 License', '确认清理所有无效或过期 License？该操作不可撤销。', '确认清理', () => api.cleanInvalidLicenses());
 }
 
-onMounted(loadLicenses);
+onMounted(() => {
+  window.addEventListener('pagehide', clearIssued);
+  void loadLicenses();
+});
+onUnmounted(() => {
+  window.removeEventListener('pagehide', clearIssued);
+  clearIssued();
+});
 </script>
 
 <template>
@@ -148,7 +181,7 @@ onMounted(loadLicenses);
     <p v-if="error" class="alert bad">{{ error }}</p>
 
     <div v-if="showCreate" class="grid two">
-      <form class="panel form-panel" @submit.prevent="createLicense">
+      <form class="panel form-panel" @submit.prevent="createLicense()">
         <h2>新增 License</h2>
         <div class="grid two compact">
           <label>产品 ID<input v-model.number="createForm.product_id" type="number" min="1" required /></label>
@@ -157,10 +190,10 @@ onMounted(loadLicenses);
           <label>最大并发<input v-model.number="createForm.max_concurrent" type="number" min="0" /></label>
         </div>
         <label>备注<input v-model="createForm.remark" /></label>
-        <button class="primary-button" type="submit"><KeyRound :size="16" /> 创建</button>
+        <button class="primary-button" type="submit" :disabled="issuing"><KeyRound :size="16" /> 创建</button>
       </form>
 
-      <form class="panel form-panel" @submit.prevent="run(() => api.batchCreateLicenses({ ...batchForm, remark: batchForm.remark || null }), true)">
+      <form class="panel form-panel" @submit.prevent="createLicense(true)">
         <h2>批量创建</h2>
         <div class="grid two compact">
           <label>产品 ID<input v-model.number="batchForm.product_id" type="number" min="1" required /></label>
@@ -170,7 +203,7 @@ onMounted(loadLicenses);
           <label>最大并发<input v-model.number="batchForm.max_concurrent" type="number" min="0" /></label>
         </div>
         <label>备注<input v-model="batchForm.remark" /></label>
-        <button class="primary-button" type="submit">批量创建</button>
+        <button class="primary-button" type="submit" :disabled="issuing">批量创建</button>
       </form>
     </div>
 
@@ -190,7 +223,7 @@ onMounted(loadLicenses);
             <option :value="3">已吊销</option>
           </select>
         </label>
-        <label>License Key<input v-model="filters.license_key" placeholder="模糊搜索" /></label>
+        <label>Key 尾号<input v-model="filters.license_key_suffix" maxlength="4" autocomplete="off" placeholder="末尾 1 至 4 位" /></label>
         <label>页码<input v-model.number="filters.page" type="number" min="1" /></label>
         <label>每页<input v-model.number="filters.page_size" type="number" min="1" max="200" /></label>
         <button class="primary-button" type="button" @click="loadLicenses">筛选</button>
@@ -200,7 +233,7 @@ onMounted(loadLicenses);
           <tr>
             <th>ID</th>
             <th>产品</th>
-            <th>License Key</th>
+            <th>Key 尾号</th>
             <th>状态</th>
             <th>节点</th>
             <th>并发</th>
@@ -212,11 +245,7 @@ onMounted(loadLicenses);
           <tr v-for="license in licenses" :key="license.id">
             <td>{{ license.id }}</td>
             <td>{{ license.product_id }}</td>
-            <td>
-              <button class="text-copy" type="button" @click="copyKey(license.license_key)">
-                <Copy :size="14" /> {{ license.license_key }}
-              </button>
-            </td>
+            <td>{{ license.license_key_hint || '****' }}</td>
             <td><StatusBadge :label="licenseStatusLabel(license.status)" :tone="statusTone(license.status, 'license')" /></td>
             <td>{{ license.max_nodes }}</td>
             <td>{{ license.max_concurrent }}</td>
@@ -236,6 +265,24 @@ onMounted(loadLicenses);
         </tbody>
       </table>
     </section>
+
+    <div v-if="issued.length" class="modal-backdrop">
+      <section class="modal-panel form-panel" role="dialog" aria-modal="true" aria-labelledby="issued-title">
+        <h2 id="issued-title">保存新签发的 License Key（{{ issued.length }}）</h2>
+        <p>完整 Key 仅在此显示一次，关闭后无法再次查看。请先安全保存并交付。</p>
+        <button v-if="issued.length > 1" class="secondary-button" type="button" @click="copyAllIssued">
+          <Copy :size="14" /> 复制全部 ID 和 Key
+        </button>
+        <div v-for="license in issued" :key="license.id" class="button-row wrap">
+          <strong>#{{ license.id }}</strong>
+          <code>{{ license.license_key }}</code>
+          <button class="secondary-button" type="button" @click="copyKey(license.license_key)">
+            <Copy :size="14" /> 复制
+          </button>
+        </div>
+        <button class="primary-button" type="button" @click="clearIssued">已保存，关闭</button>
+      </section>
+    </div>
 
     <div v-if="licenseDialogOpen" class="modal-backdrop" @click.self="closeLicenseDialog">
       <form class="modal-panel form-panel" @submit.prevent="saveLicense">

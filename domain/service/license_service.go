@@ -5,6 +5,7 @@ import (
 	"errors"
 	"nexus-core/global"
 	"nexus-core/persistence/model"
+	"regexp"
 	"strings"
 	"time"
 
@@ -30,7 +31,7 @@ func NewLicenseService() *LicenseService {
 }
 
 // CreateLicense 创建单个许可证
-func (s *LicenseService) CreateLicense(ctx context.Context, cmd CreateLicenseCommand) (*LicenseData, error) {
+func (s *LicenseService) CreateLicense(ctx context.Context, cmd CreateLicenseCommand) (*IssuedLicenseData, error) {
 	if err := validateCreateLicenseCommand(cmd); err != nil {
 		return nil, err
 	}
@@ -60,10 +61,10 @@ func (s *LicenseService) CreateLicense(ctx context.Context, cmd CreateLicenseCom
 	recordAuditLog(ctx, global.DB.WithContext(ctx), "license", license.ID, "create", map[string]interface{}{
 		"product_id": license.ProductID,
 	})
-	return toLicenseData(license), nil
+	return toIssuedLicenseData(license), nil
 }
 
-func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreateLicenseCommand) ([]LicenseData, error) {
+func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreateLicenseCommand) ([]IssuedLicenseData, error) {
 	if err := validateBatchCreateLicenseCommand(cmd); err != nil {
 		return nil, err
 	}
@@ -94,13 +95,13 @@ func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreat
 		return nil, WrapInternal("batch create licenses failed", err)
 	}
 
-	data := make([]LicenseData, 0, len(licenses))
+	data := make([]IssuedLicenseData, 0, len(licenses))
 	for i := range licenses {
 		recordAuditLog(ctx, global.DB.WithContext(ctx), "license", licenses[i].ID, "create", map[string]interface{}{
 			"product_id":   licenses[i].ProductID,
 			"batch_create": true,
 		})
-		data = append(data, *toLicenseData(&licenses[i]))
+		data = append(data, *toIssuedLicenseData(&licenses[i]))
 	}
 	return data, nil
 }
@@ -147,7 +148,7 @@ func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseC
 	}
 	if license.Status != int(entity.StatusRevoked) {
 		license.Status = int(ToEntityLicense(&license).CalculateStatus(time.Now()))
-		return toLicenseData(&license), nil
+		return toLicenseData(ToEntityLicense(&license)), nil
 	}
 
 	status := entity.StatusInactive
@@ -177,7 +178,7 @@ func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseC
 		return nil, err
 	}
 	license.Status = int(status)
-	return toLicenseData(&license), nil
+	return toLicenseData(ToEntityLicense(&license)), nil
 }
 
 // UpdateLicense 更新许可证信息
@@ -268,17 +269,7 @@ func (s *LicenseService) GetLicenseDataByID(ctx context.Context, id uint) (*Lice
 	if license == nil {
 		return nil, ErrNotFound("license not found")
 	}
-	return &LicenseData{
-		ID:            license.ID,
-		ProductID:     license.ProductID,
-		LicenseKey:    license.LicenseKey,
-		ValidityHours: license.ValidityHours,
-		Status:        int(license.Status),
-		Remark:        license.Remark,
-		MaxNodes:      license.MaxNodes,
-		MaxConcurrent: license.MaxConcurrent,
-		FeatureMask:   license.FeatureMask,
-	}, nil
+	return toLicenseData(license), nil
 }
 
 // GetLicenseDataByKey 根据许可证密钥获取许可证
@@ -290,17 +281,7 @@ func (s *LicenseService) GetLicenseDataByKey(ctx context.Context, key string) (*
 	if license == nil {
 		return nil, ErrNotFound("license not found")
 	}
-	return &LicenseData{
-		ID:            license.ID,
-		ProductID:     license.ProductID,
-		LicenseKey:    license.LicenseKey,
-		ValidityHours: license.ValidityHours,
-		Status:        int(license.Status),
-		Remark:        license.Remark,
-		MaxNodes:      license.MaxNodes,
-		MaxConcurrent: license.MaxConcurrent,
-		FeatureMask:   license.FeatureMask,
-	}, nil
+	return toLicenseData(license), nil
 }
 
 func (s *LicenseService) ListLicenses(ctx context.Context, cmd ListLicensesCommand) ([]LicenseData, error) {
@@ -311,8 +292,11 @@ func (s *LicenseService) ListLicenses(ctx context.Context, cmd ListLicensesComma
 	if cmd.Status != nil {
 		query = query.Where("status = ?", *cmd.Status)
 	}
-	if cmd.LicenseKey != nil && strings.TrimSpace(*cmd.LicenseKey) != "" {
-		query = query.Where("license_key LIKE ?", "%"+strings.TrimSpace(*cmd.LicenseKey)+"%")
+	if cmd.LicenseKeySuffix != nil {
+		if !licenseSuffixPattern.MatchString(*cmd.LicenseKeySuffix) {
+			return nil, ErrBadRequest("license_key_suffix must contain 1 to 4 alphanumeric characters")
+		}
+		query = query.Where("license_key LIKE ?", "%"+*cmd.LicenseKeySuffix)
 	}
 	if cmd.Limit > 0 {
 		query = query.Limit(cmd.Limit)
@@ -329,18 +313,8 @@ func (s *LicenseService) ListLicenses(ctx context.Context, cmd ListLicensesComma
 	data := make([]LicenseData, 0, len(licenses))
 	for i := range licenses {
 		entityLicense := ToEntityLicense(&licenses[i])
-		status := int(entityLicense.CalculateStatus(time.Now()))
-		data = append(data, LicenseData{
-			ID:            licenses[i].ID,
-			ProductID:     licenses[i].ProductID,
-			LicenseKey:    licenses[i].LicenseKey,
-			ValidityHours: licenses[i].ValidityHours,
-			Status:        status,
-			Remark:        licenses[i].Remark,
-			MaxNodes:      licenses[i].MaxNodes,
-			MaxConcurrent: licenses[i].MaxConcurrent,
-			FeatureMask:   licenses[i].FeatureMask,
-		})
+		entityLicense.Status = entityLicense.CalculateStatus(time.Now())
+		data = append(data, *toLicenseData(entityLicense))
 	}
 	return data, nil
 }
@@ -425,16 +399,35 @@ func validateBatchCreateLicenseCommand(cmd BatchCreateLicenseCommand) error {
 	return nil
 }
 
-func toLicenseData(license *model.License) *LicenseData {
+var licenseSuffixPattern = regexp.MustCompile("^[a-zA-Z0-9]{1,4}$")
+
+func licenseKeyHint(key string) string {
+	const mask = "****"
+	// Older installations may have short or non-ASCII keys.
+	chars := []rune(key)
+	if len(chars) <= 8 {
+		return mask
+	}
+	return mask + string(chars[len(chars)-4:])
+}
+
+func toIssuedLicenseData(license *model.License) *IssuedLicenseData {
+	return &IssuedLicenseData{
+		LicenseData: *toLicenseData(ToEntityLicense(license)),
+		LicenseKey:  license.LicenseKey,
+	}
+}
+
+func toLicenseData(license *entity.License) *LicenseData {
 	return &LicenseData{
-		ID:            license.ID,
-		ProductID:     license.ProductID,
-		LicenseKey:    license.LicenseKey,
-		ValidityHours: license.ValidityHours,
-		Status:        license.Status,
-		Remark:        license.Remark,
-		MaxNodes:      license.MaxNodes,
-		MaxConcurrent: license.MaxConcurrent,
-		FeatureMask:   license.FeatureMask,
+		ID:             license.ID,
+		ProductID:      license.ProductID,
+		LicenseKeyHint: licenseKeyHint(license.LicenseKey),
+		ValidityHours:  license.ValidityHours,
+		Status:         int(license.Status),
+		Remark:         license.Remark,
+		MaxNodes:       license.MaxNodes,
+		MaxConcurrent:  license.MaxConcurrent,
+		FeatureMask:    license.FeatureMask,
 	}
 }

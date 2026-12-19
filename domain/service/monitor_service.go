@@ -13,7 +13,8 @@ import (
 type OnlineNodeData struct {
 	ProductID  uint   `json:"product_id"`
 	DeviceCode string `json:"device_code"`
-	LicenseKey string `json:"license_key"`
+	NodeID     uint   `json:"node_id"`
+	LicenseID  uint   `json:"license_id"`
 }
 
 func uintToString(value uint) string {
@@ -50,17 +51,39 @@ func NewMonitorService() *MonitorService {
 func (s *MonitorService) GetOnlineSummary(ctx context.Context) (*OnlineSummaryData, error) {
 	snapshot := monitor.GlobalStat.Snapshot()
 	byProduct := map[uint]int{}
-	byLicense := map[string]int{}
+	byLicense := map[uint]int{}
+
+	// Resolve names in batches so online stats contain only stable internal IDs.
+	deviceCodes := make(map[uint]string)
+	var nodeIDs []uint
+	for _, item := range snapshot {
+		if _, seen := deviceCodes[item.NodeID]; !seen {
+			nodeIDs = append(nodeIDs, item.NodeID)
+			deviceCodes[item.NodeID] = ""
+		}
+	}
+	for len(nodeIDs) > 0 {
+		n := min(len(nodeIDs), 500)
+		var batch []model.Node
+		if err := global.DB.WithContext(ctx).Select("id", "device_code").Where("id IN ?", nodeIDs[:n]).Find(&batch).Error; err != nil {
+			return nil, WrapInternal("get online nodes failed", err)
+		}
+		for _, node := range batch {
+			deviceCodes[node.ID] = node.DeviceCode
+		}
+		nodeIDs = nodeIDs[n:]
+	}
 
 	nodes := make([]OnlineNodeData, 0, len(snapshot))
 	for _, item := range snapshot {
 		nodes = append(nodes, OnlineNodeData{
 			ProductID:  item.ProductID,
-			DeviceCode: item.DeviceCode,
-			LicenseKey: item.LicenseKey,
+			NodeID:     item.NodeID,
+			DeviceCode: deviceCodes[item.NodeID],
+			LicenseID:  item.LicenseID,
 		})
 		byProduct[item.ProductID]++
-		byLicense[item.LicenseKey]++
+		byLicense[item.LicenseID]++
 	}
 
 	productCounts := make([]OnlineCountData, 0, len(byProduct))
@@ -71,9 +94,9 @@ func (s *MonitorService) GetOnlineSummary(ctx context.Context) (*OnlineSummaryDa
 		})
 	}
 	licenseCounts := make([]OnlineCountData, 0, len(byLicense))
-	for licenseKey, count := range byLicense {
+	for licenseID, count := range byLicense {
 		licenseCounts = append(licenseCounts, OnlineCountData{
-			Key:   licenseKey,
+			Key:   uintToString(licenseID),
 			Count: count,
 		})
 	}

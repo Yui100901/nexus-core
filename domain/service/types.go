@@ -16,7 +16,7 @@ type RegisterResult struct {
 	NodeID             uint   `json:"node_id"`
 	LicenseID          uint   `json:"license_id"`
 	ProductID          uint   `json:"product_id"`
-	LicenseKey         string `json:"license_key"`
+	LicenseKeyHint     string `json:"license_key_hint"`
 	LicenseStatus      int    `json:"license_status"`
 	FeatureMask        string `json:"feature_mask"`
 	MaxNodes           int    `json:"max_nodes"`
@@ -44,15 +44,21 @@ type BatchCreateLicenseCommand struct {
 }
 
 type LicenseData struct {
-	ID            uint    `json:"id"`
-	ProductID     uint    `json:"product_id"`
-	LicenseKey    string  `json:"license_key"`
-	ValidityHours int     `json:"validity_hours"`
-	Status        int     `json:"status"`
-	Remark        *string `json:"remark"`
-	MaxNodes      int     `json:"max_nodes"`
-	MaxConcurrent int     `json:"max_concurrent"`
-	FeatureMask   string  `json:"feature_mask"`
+	ID             uint    `json:"id"`
+	ProductID      uint    `json:"product_id"`
+	LicenseKeyHint string  `json:"license_key_hint"`
+	ValidityHours  int     `json:"validity_hours"`
+	Status         int     `json:"status"`
+	Remark         *string `json:"remark"`
+	MaxNodes       int     `json:"max_nodes"`
+	MaxConcurrent  int     `json:"max_concurrent"`
+	FeatureMask    string  `json:"feature_mask"`
+}
+
+// IssuedLicenseData is returned only by successful issuance, never by a read.
+type IssuedLicenseData struct {
+	LicenseData
+	LicenseKey string `json:"license_key"`
 }
 
 type UpdateLicenseCommand struct {
@@ -99,11 +105,11 @@ type ListProductsCommand struct {
 }
 
 type ListLicensesCommand struct {
-	ProductID  *uint
-	Status     *int
-	LicenseKey *string
-	Limit      int
-	Offset     int
+	ProductID        *uint
+	Status           *int
+	LicenseKeySuffix *string
+	Limit            int
+	Offset           int
 }
 
 type ListNodesCommand struct {

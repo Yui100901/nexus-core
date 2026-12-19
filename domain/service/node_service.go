@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"nexus-core/domain/entity"
 	"nexus-core/global"
 	"nexus-core/monitor"
@@ -225,7 +224,7 @@ func (s *NodeService) ForceOfflineNode(ctx context.Context, cmd UpdateNodeStatus
 			return WrapInternal("force offline node failed", err)
 		}
 
-		keys, err := onlineKeysForNode(ctx, tx, cmd.NodeID, node.DeviceCode)
+		keys, err := onlineKeysForNode(ctx, tx, cmd.NodeID)
 		if err != nil {
 			return err
 		}
@@ -518,14 +517,14 @@ func normalizeOptionalReason(reason *string) *string {
 	return &trimmed
 }
 
-func onlineKeysForNode(ctx context.Context, db *gorm.DB, nodeID uint, deviceCode string) ([]string, error) {
+func onlineKeysForNode(ctx context.Context, db *gorm.DB, nodeID uint) ([]string, error) {
 	type bindingKey struct {
-		ProductID  uint
-		LicenseKey string
+		ProductID uint
+		LicenseID uint
 	}
 	var rows []bindingKey
 	if err := db.WithContext(ctx).Table("node_license_binding AS b").
-		Select("b.product_id, l.license_key").
+		Select("b.product_id, b.license_id").
 		Joins("JOIN license AS l ON l.id = b.license_id").
 		Where("b.node_id = ? AND b.status = ? AND b.deleted_at IS NULL AND l.deleted_at IS NULL", nodeID, entity.BindingStatusBound).
 		Scan(&rows).Error; err != nil {
@@ -534,7 +533,7 @@ func onlineKeysForNode(ctx context.Context, db *gorm.DB, nodeID uint, deviceCode
 
 	keys := make([]string, 0, len(rows))
 	for _, row := range rows {
-		keys = append(keys, fmt.Sprintf("%d|%s|%s", row.ProductID, deviceCode, row.LicenseKey))
+		keys = append(keys, monitor.NewOnlineNodeKey(row.ProductID, nodeID, row.LicenseID).Key())
 	}
 	return keys, nil
 }

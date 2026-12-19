@@ -700,8 +700,8 @@ const docTemplate = `{
                 }
             }
         },
-        "/license-keys/{key}": {
-            "get": {
+        "/licenses/lookup": {
+            "post": {
                 "consumes": [
                     "application/json"
                 ],
@@ -714,11 +714,13 @@ const docTemplate = `{
                 "summary": "Get license by key",
                 "parameters": [
                     {
-                        "type": "string",
-                        "description": "License Key",
-                        "name": "key",
-                        "in": "query",
-                        "required": true
+                        "description": "License lookup",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.LookupLicenseCommand"
+                        }
                     }
                 ],
                 "responses": {
@@ -2321,6 +2323,17 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "service_type": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.LookupLicenseCommand": {
+            "type": "object",
+            "required": [
+                "license_key"
+            ],
+            "properties": {
+                "license_key": {
                     "type": "string"
                 }
             }

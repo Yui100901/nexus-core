@@ -4,6 +4,7 @@ import type {
   ControlCommandData,
   ControlServiceData,
   HeartbeatResult,
+  IssuedLicenseData,
   LicenseData,
   NodeCapabilityData,
   NodeData,
@@ -70,7 +71,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     try {
       payload = JSON.parse(text) as ApiResponse<T>;
     } catch {
-      throw new Error(text);
+      throw new Error('服务返回了无效的响应');
     }
   }
 
@@ -119,13 +120,21 @@ export const api = {
     request<void>('/products/min-supported-version', { method: 'POST', ...jsonBody(data) }),
 
   createLicense: (data: { product_id: number; validity_hours: number; max_nodes: number; max_concurrent: number; remark?: string | null }) =>
-    request<LicenseData>('/licenses', { method: 'POST', ...jsonBody(data) }),
+    request<IssuedLicenseData>('/licenses', { method: 'POST', ...jsonBody(data) }),
   batchCreateLicenses: (data: { product_id: number; validity_hours: number; max_nodes: number; max_concurrent: number; count: number; remark?: string | null }) =>
-    request<LicenseData[]>('/licenses/batch', { method: 'POST', ...jsonBody(data) }),
-  listLicenses: (query: { product_id?: number; status?: number; license_key?: string; page?: number; page_size?: number }) =>
-    request<LicenseData[]>(withQuery('/licenses', query)),
+    request<IssuedLicenseData[]>('/licenses/batch', { method: 'POST', ...jsonBody(data) }),
+  listLicenses: async ({ product_id, status, license_key_suffix, page, page_size }: {
+    product_id?: number; status?: number; license_key_suffix?: string; page?: number; page_size?: number;
+  }) => {
+    if (license_key_suffix && !/^[a-zA-Z0-9]{1,4}$/.test(license_key_suffix)) {
+      throw new Error('请输入 Key 末尾的 1 至 4 位字母或数字');
+    }
+    const rows = await request<LicenseData[]>(withQuery('/licenses', { product_id, status, license_key_suffix, page, page_size }));
+    // Also discard any raw fields returned by servers still being upgraded.
+    return rows.map(({ license_key: _, ...row }: LicenseData & { license_key?: string }) => row);
+  },
   getLicense: (id: number) => request<LicenseData>(`/licenses/${id}`),
-  getLicenseByKey: (key: string) => request<LicenseData>(`/license-keys/${encodeURIComponent(key)}`),
+  getLicenseByKey: (key: string) => request<LicenseData>('/licenses/lookup', { method: 'POST', ...jsonBody({ license_key: key }) }),
   updateLicense: (id: number, data: { max_nodes: number; max_concurrent: number; feature_mask: string; remark?: string | null }) =>
     request<string>(`/licenses/${id}`, { method: 'PATCH', ...jsonBody(data) }),
   renewLicense: (id: number, extra_hours: number) =>

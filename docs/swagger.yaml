@@ -87,6 +87,13 @@ definitions:
     - name
     - service_type
     type: object
+  dto.LookupLicenseCommand:
+    properties:
+      license_key:
+        type: string
+    required:
+    - license_key
+    type: object
   dto.CreateLicenseCommand:
     description: Command to create a license
     properties:
@@ -893,16 +900,17 @@ paths:
       summary: Delete expired licenses
       tags:
       - licenses
-  /license-keys/{key}:
-    get:
+  /licenses/lookup:
+    post:
       consumes:
       - application/json
       parameters:
-      - description: License Key
-        in: query
-        name: key
+      - description: License lookup
+        in: body
+        name: body
         required: true
-        type: string
+        schema:
+          $ref: '#/definitions/dto.LookupLicenseCommand'
       produces:
       - application/json
       responses:

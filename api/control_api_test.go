@@ -16,8 +16,6 @@ import (
 	"nexus-core/persistence/base"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
 func setupControlAPITest(t *testing.T) context.Context {
@@ -31,7 +29,7 @@ func setupControlAPITest(t *testing.T) context.Context {
 		monitor.GlobalMonitor = oldMonitor
 	})
 
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "control-api.db")), &gorm.Config{})
+	db, err := base.InitDatabaseSqlite(global.DBConnectConfig{DBPath: filepath.Join(t.TempDir(), "control-api.db")})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

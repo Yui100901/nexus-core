@@ -25,13 +25,17 @@ export interface ProductVersionData {
 export interface LicenseData {
   id: number;
   product_id: number;
-  license_key: string;
+  license_key_hint: string;
   validity_hours: number;
   status: number;
   remark?: string | null;
   max_nodes: number;
   max_concurrent: number;
   feature_mask: string;
+}
+
+export interface IssuedLicenseData extends LicenseData {
+  license_key: string;
 }
 
 export interface NodeData {
@@ -46,7 +50,8 @@ export interface OnlineSummary {
   nodes: Array<{
     product_id: number;
     device_code: string;
-    license_key: string;
+    node_id: number;
+    license_id: number;
   }>;
   by_product: Array<{ key: string; count: number }>;
   by_license: Array<{ key: string; count: number }>;
@@ -108,7 +113,7 @@ export interface RegisterResult {
   node_id: number;
   license_id: number;
   product_id: number;
-  license_key: string;
+  license_key_hint: string;
   license_status: number;
   feature_mask: string;
   max_nodes: number;
