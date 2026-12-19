@@ -54,7 +54,7 @@ type ControlCommand struct {
 	ServiceIdentifier string         `gorm:"type:varchar(100);index;not null"`
 	Payload           datatypes.JSON `gorm:"type:json"`                         // 服务端标准请求
 	ConvertedPayload  datatypes.JSON `gorm:"type:json"`                         // 节点侧请求
-	Status            int            `gorm:"type:int;index;not null;default:0"` // 0待发送，1已发送，2执行中，3成功，4失败，5超时
+	Status            int            `gorm:"type:int;index;not null;default:0"` // 0待发送，1已发送，2执行中，3成功，4失败，5超时，6绑定失效
 	Result            datatypes.JSON `gorm:"type:json"`                         // 节点返回结果
 	ErrorMessage      *string        `gorm:"type:text"`
 	SentAt            *time.Time     `gorm:"type:datetime"`

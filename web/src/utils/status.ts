@@ -7,7 +7,7 @@ export function nodeStatusLabel(status: number) {
 }
 
 export function controlCommandStatusLabel(status: number) {
-  return ({ 0: '待发送', 1: '已发送', 2: '执行中', 3: '成功', 4: '失败', 5: '超时' } as Record<number, string>)[status] || `未知 ${status}`;
+  return ({ 0: '待发送', 1: '已发送', 2: '执行中', 3: '成功', 4: '失败', 5: '超时', 6: '已失效' } as Record<number, string>)[status] || `未知 ${status}`;
 }
 
 export function enabledStatusLabel(status: number) {
@@ -22,7 +22,7 @@ export function statusTone(status: number, type: 'license' | 'node' | 'command' 
     return status === 0 ? 'good' : status === 1 ? 'idle' : status === 3 ? 'warn' : 'bad';
   }
   if (type === 'command') {
-    return status === 3 ? 'good' : status === 4 || status === 5 ? 'bad' : status === 2 ? 'warn' : 'idle';
+    return status === 3 ? 'good' : status === 4 || status === 5 || status === 6 ? 'bad' : status === 2 ? 'warn' : 'idle';
   }
   return status === 1 ? 'good' : 'idle';
 }

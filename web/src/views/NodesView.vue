@@ -274,7 +274,9 @@ async function runCapability(capability: NodeCapabilityData, refresh = false) {
       throw new Error('指令结果与当前服务不匹配，请刷新可用服务');
     }
     commandResults.value[id] = command;
-    if (command.status === 4 || command.status === 5) {
+    if (command.status === 6) {
+      notifyError('设备绑定已失效，指令已停止等待回执');
+    } else if (command.status === 4 || command.status === 5) {
       notifyError(command.error_message || `服务调用${controlCommandStatusLabel(command.status)}`);
     } else {
       notifySuccess(refresh ? '指令状态已刷新' : `已调用 ${capability.service_identifier}`);

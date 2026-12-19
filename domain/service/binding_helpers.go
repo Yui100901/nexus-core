@@ -64,10 +64,8 @@ func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *e
 			Updates(map[string]interface{}{"binding_id": 0, "status": NodeCapabilityStatusDisabled}).Error; err != nil {
 			return false, WrapInternal("clear previous control capability failed", err)
 		}
-		if err := tx.WithContext(ctx).Model(&model.ControlCommand{}).
-			Where("binding_id = ? AND status IN ?", binding.ID, []int{ControlCommandStatusPending, ControlCommandStatusSent, ControlCommandStatusRunning}).
-			Update("binding_id", 0).Error; err != nil {
-			return false, WrapInternal("clear previous control command failed", err)
+		if err := invalidateControlCommands(tx, "binding_id = ?", binding.ID); err != nil {
+			return false, err
 		}
 		result := tx.WithContext(ctx).Unscoped().Model(&model.NodeLicenseBinding{}).
 			Where("id = ? AND (deleted_at IS NOT NULL OR status = ?)", binding.ID, entity.BindingStatusUnbound).

@@ -221,6 +221,9 @@ func archiveLicenseRows(tx *gorm.DB, ids []uint) error {
 	}).Error; err != nil {
 		return err
 	}
+	if err := invalidateLicenseCommands(tx, ids); err != nil {
+		return err
+	}
 	for _, rel := range []any{&model.NodeLicenseBinding{}, &model.LicenseProductScope{}, &model.LicenseServiceScope{}} {
 		if err := tx.Where("license_id IN ?", ids).Delete(rel).Error; err != nil {
 			return err

@@ -94,6 +94,9 @@ func (s *NodeService) CleanUnboundNodeCount(ctx context.Context) (int64, error) 
 			if result.RowsAffected != int64(len(ids)) {
 				return ErrConflict("node bindings changed, retry cleanup")
 			}
+			if err := invalidateControlCommands(tx, "node_id IN ?", ids); err != nil {
+				return err
+			}
 			if err := tx.Where("node_id IN ? AND status = ?", ids, entity.BindingStatusUnbound).
 				Delete(&model.NodeLicenseBinding{}).Error; err != nil {
 				return WrapInternal("clean inactive bindings failed", err)

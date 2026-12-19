@@ -22,16 +22,39 @@ func recordCommandEvent(ctx context.Context, tx *gorm.DB, command *model.Control
 	if err := tx.Create(&entry).Error; err != nil {
 		return WrapInternal("record control event failed", err)
 	}
-	return recordAuditLog(ctx, tx, "control_command", command.ID, action, map[string]any{
+	fields := map[string]any{
 		"node_id": command.NodeID, "command_id": command.ID, "service": command.ServiceIdentifier, "status": status,
-	})
+	}
+	if status == ControlCommandStatusInvalidated {
+		fields["previous_binding_id"] = command.BindingID
+	}
+	return recordAuditLog(ctx, tx, "control_command", command.ID, action, fields)
 }
 
 // Persist intent before any external I/O. Sent means "dispatch started", not
 // proof of device execution. An early MQTT receipt must already see this state.
-func beginControlDispatch(ctx context.Context, command *model.ControlCommand, retry bool) error {
+func beginControlDispatch(ctx context.Context, command *model.ControlCommand, capability *model.NodeServiceCapability, retry bool) error {
 	now := time.Now()
 	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Resolve authorization inside the write transaction. An unbind
+		// between selection and dispatch must not leave a new orphan. A
+		// re-enrollment may even reuse the same binding and capability IDs.
+		serviceDef, err := enabledControlService(tx, command.ServiceIdentifier)
+		if err != nil {
+			return err
+		}
+		if err := validateControlBindingIn(ctx, tx, command.NodeID, command.BindingID, "", serviceDef); err != nil {
+			return err
+		}
+		var current model.NodeServiceCapability
+		err = tx.Select("updated_at").Where("binding_id = ? AND status = ?", command.BindingID, NodeCapabilityStatusEnabled).
+			First(&current, capability.ID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && !current.UpdatedAt.Equal(capability.UpdatedAt) {
+			return ErrConflict("control capability changed, refresh before dispatch")
+		}
+		if err != nil {
+			return WrapInternal("check current control capability failed", err)
+		}
 		event := "sent"
 		if !retry {
 			if err := tx.Create(command).Error; err != nil {
@@ -91,6 +114,15 @@ func sameJSON(a, b []byte) bool {
 func saveControlResult(ctx context.Context, command *model.ControlCommand, action, event string, status int, message *string, data []byte, completedAt *time.Time) error {
 	var saved model.ControlCommand
 	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if action == "receipt" {
+			serviceDef, err := enabledControlService(tx, command.ServiceIdentifier)
+			if err != nil {
+				return err
+			}
+			if err := validateControlBindingIn(ctx, tx, command.NodeID, command.BindingID, nodeFromContext(ctx).digest, serviceDef); err != nil {
+				return err
+			}
+		}
 		q := tx.Model(&model.ControlCommand{}).
 			Where("id = ? AND binding_id = ?", command.ID, command.BindingID)
 		if action == "dispatch_failed" {
