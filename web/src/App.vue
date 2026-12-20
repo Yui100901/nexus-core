@@ -14,7 +14,7 @@ import {
   Save,
 } from 'lucide-vue-next';
 import {
-  activeApiBase, getApiBase, invalidateApiClient, setApiBase, api,
+  activeApiBase, credentialsAllowed, getApiBase, invalidateApiClient, setApiBase, api,
   getAdminToken, setAdminToken, clearAdminToken, adminReady, controlEnabled,
 } from './api/client';
 import ToastHost from './components/ToastHost.vue';
@@ -61,7 +61,7 @@ function saveApiBase() {
   try {
     setApiBase(apiBase.value);
   } catch {
-    notifyError('保存失败，请检查 API 地址和浏览器存储权限');
+    notifyError('保存失败，非本机 API 必须使用 HTTPS。请检查地址和浏览器存储权限。');
     return;
   }
   reloadIfChanged();
@@ -142,7 +142,10 @@ void login(getAdminToken());
         </div>
       </header>
 
-      <section v-if="!adminReady && route.name !== 'access-lab'" class="page">
+      <section v-if="!credentialsAllowed" class="page">
+        <p class="alert bad" role="alert">管理台和 API 均须使用 HTTPS 或本机地址。请检查页面地址及上方的 API 地址。</p>
+      </section>
+      <section v-else-if="!adminReady && route.name !== 'access-lab'" class="page">
         <form class="panel form-panel wide-form" @submit.prevent="login(loginToken)">
           <h1>管理员登录</h1>
           <p>确认目标服务为 {{ activeApiBase }}。令牌仅保存在当前标签页，切换服务后需重新登录。</p>
@@ -160,7 +163,9 @@ void login(getAdminToken());
         <h1>节点控制未启用</h1>
         <p>当前服务已关闭远程控制，其他管理功能仍然可用。</p>
       </section>
-      <RouterView v-else />
+      <p v-else-if="verifying" role="status">正在验证管理员身份…</p>
+      <!-- Reset the public access form and any issued node token on logout. -->
+      <RouterView v-else :key="adminReady ? 'admin' : 'guest'" />
     </main>
     <ToastHost />
   </div>

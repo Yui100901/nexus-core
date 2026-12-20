@@ -89,7 +89,7 @@ func TestSwaggerRoutesAndCredentials(t *testing.T) {
 			}
 			want := "AdminBearer"
 			switch key {
-			case "GET /health", "POST /access/register", "POST /access/heartbeat", "GET /access/ws":
+			case "GET /health", "POST /access/register", "POST /access/heartbeat", "GET /access/ws", "POST /access/secure":
 				if security == nil || len(security) != 0 {
 					t.Errorf("%s should not inject a privileged token", key)
 				}

@@ -1,5 +1,7 @@
 # 订阅与设备 API 示例
 
+> 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
+
 本页演示 HTTP。设备也可通过[原生 WebSocket](native-access.md) 或 [MQTT](mqtt-access.md) 完成注册、激活和心跳。
 
 首次接入可先完成[本地启动](quickstart.md)，再执行下方演练。管理脚本用[管理员 Bearer](auth.md)，设备用自己的 License Key 注册并申请[接入会话](access-sessions.md)。正式客户端只需实现注册与心跳，勿打包管理员令牌。

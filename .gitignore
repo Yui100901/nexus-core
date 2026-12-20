@@ -24,3 +24,5 @@ gen
 /data/access-keys/
 *.key
 *.pem
+*.p8
+session.json

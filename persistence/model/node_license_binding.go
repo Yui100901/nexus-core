@@ -10,6 +10,10 @@ import "time"
 // NodeLicenseBinding 节点绑定关系
 type NodeLicenseBinding struct {
 	BaseModel
+	DevicePublic     string     `json:"-" gorm:"not null;default:''"`
+	DeviceSerial     string     `json:"-" gorm:"not null;default:''"`
+	RecoveryHash     string     `json:"-" gorm:"not null;default:''"`
+	RecoveryUntil    int64      `json:"-" gorm:"not null;default:0"`
 	SessionTokenHash string     `json:"-" gorm:"size:64;index"`
 	SessionExpiresNS int64      `json:"-" gorm:"column:session_expires_ns;not null;default:0"`
 	SeatStartedNS    int64      `json:"-" gorm:"not null;default:0"`

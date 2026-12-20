@@ -15,6 +15,20 @@ export interface ProductData {
   versions?: ProductVersionData[];
 }
 
+export interface AccessProfile {
+  product_id: number;
+  app_key: string;
+  signing_key: string;
+  encryption_key: string;
+}
+
+export type AccessSecurity = { enabled: false } | { enabled: true; profile: AccessProfile };
+
+export interface DeviceGrant {
+  grant: string;
+  expires_at: string;
+}
+
 export type ReleasePlan =
   | { release_method: 1; release_date: string }
   | { release_method: 0 | 2; release_date?: never };

@@ -111,7 +111,7 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 			return errStaleLicense
 		}
 		if wasExpired || license.Status == entity.StatusExpired {
-			if err := invalidateBindingAccess(tx.Where("license_id = ?", license.ID)); err != nil {
+			if err := clearBindingSession(tx.Where("license_id = ?", license.ID), false); err != nil {
 				return err
 			}
 		}

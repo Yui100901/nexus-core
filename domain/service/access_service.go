@@ -56,6 +56,9 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 	}
 	var result *RegisterResult
 	if err := enrollmentTransaction(ctx, licenseID, deviceCode, func(tx *gorm.DB) error {
+		if err := requireAccessPolicy(ctx, tx, productID); err != nil {
+			return err
+		}
 		//验证许可证产品支持
 		license, err := GetLicenseEntityByKey(ctx, tx, licenseKey)
 		if err != nil {
@@ -106,6 +109,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 		if err != nil {
 			return WrapInternal("get node failed", err)
 		}
+		wasForced := node != nil && node.Status == entity.NodeStatusForcedOffline
 		if node == nil {
 			newNode := &model.Node{DeviceCode: deviceCode, Status: entity.NodeStatusNormal}
 			if err := createFreshNode(ctx, tx, newNode); err != nil {
@@ -158,6 +162,9 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			MaxConcurrent:      license.MaxConcurrent,
 			HeartbeatInterval:  int(heartbeatInterval / time.Second),
 			BindingEstablished: bound,
+		}
+		if err := enrollDevice(ctx, tx, result, wasForced); err != nil {
+			return err
 		}
 		if cmd.RequestSession {
 			if err := issueAccessSession(tx, result, cmd.PreviousSession); err != nil {
@@ -278,6 +285,9 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil, accessDenied(ErrorKindBadRequest, "version_unsupported", "product version not supported")
 	}
 
+	if err := requireAccessPolicy(ctx, db, productID); err != nil {
+		return nil, err
+	}
 	licenseID, err := heartbeatLicenseID(db, productID, licenseKey, sessionToken)
 	if err != nil {
 		return nil, err
@@ -339,6 +349,9 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil, accessDenied(ErrorKindConflict, "binding_unbound", "binding not bound")
 	}
 
+	if p := proofOf(ctx); p != nil && !p.matches(&binding) {
+		return nil, invalidDevice()
+	}
 	if binding.LicenseForcedOffline {
 		return nil, accessDenied(ErrorKindForbidden, "license_forced_offline", "register this device again for the license")
 	}
@@ -355,6 +368,11 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	// In shared mode this callback runs only after the database admission lock.
 	commitHeartbeat := func(tx *gorm.DB) error {
 		now := time.Now()
+		if shared {
+			if err := requireAccessPolicy(ctx, tx, productID); err != nil {
+				return err
+			}
+		}
 		if sessionToken != "" && !shared {
 			if err := refreshAccessSession(tx, &binding, sessionToken, now); err != nil {
 				return err

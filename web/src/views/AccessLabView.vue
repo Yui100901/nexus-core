@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue';
 import { HeartPulse, PlugZap } from 'lucide-vue-next';
-import { api } from '../api/client';
+import { api, adminReady } from '../api/client';
 import { errorMessage, notifyError, notifySuccess } from '../composables/useToast';
 
 const form = reactive({
@@ -27,6 +27,13 @@ async function run(register: boolean) {
   const input = { ...form };
   form.license_key = '';
   try {
+    if (adminReady.value) {
+      const security = await api.productSecurity(input.product_id);
+      if (security.enabled) {
+        notifyError('该产品已启用设备认证，请使用安全接入示例。未发送 License Key。');
+        return;
+      }
+    }
     if (register) {
       const result = await api.registerAccess(input);
       features.value = result.feature_mask;
@@ -59,7 +66,8 @@ async function copyNodeToken() {
     <div class="page-head">
       <div>
         <h1>接入调试</h1>
-        <p>模拟客户端注册和心跳，快速验证授权链路。</p>
+        <p>此处仅模拟兼容模式的注册和心跳。已启用设备认证的产品请使用安全接入示例。</p>
+        <p v-if="!adminReady" class="alert bad" role="alert">未登录时无法预查产品接入模式。仅在确认兼容模式后输入测试 Key，提交时将向所选 API 发送完整 Key。</p>
       </div>
     </div>
 

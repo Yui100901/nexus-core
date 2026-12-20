@@ -43,10 +43,14 @@ func (c *AccessController) RegisterRoutes(r *gin.Engine) {
 	g := r.Group("/access")
 	{
 		g.GET("/ws", c.AccessWebSocket)
+		g.POST("/secure", c.secureHTTP)
 		g.POST("/register", c.Register)
 		g.POST("/heartbeat", c.Heartbeat)
 	}
 	r.DELETE("/node-bindings/session", c.RevokeSession)
+	r.GET("/products/:id/access-security", c.getPolicy)
+	r.POST("/products/:id/access-security", c.changePolicy)
+	r.POST("/licenses/:id/device-grants", c.deviceGrant)
 }
 
 // Register 自动注册

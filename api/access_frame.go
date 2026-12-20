@@ -21,6 +21,9 @@ var accessID = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 
 // Credentials belong to an individual operation, never to the connection.
 type accessFrame struct {
+	AppKey    string `json:"app_key,omitempty"`
+	Sealed    string `json:"sealed,omitempty"`
+	raw       []byte
 	RequestID string          `json:"request_id"`
 	Op        string          `json:"op"`
 	Token     string          `json:"token,omitempty"`
@@ -28,10 +31,19 @@ type accessFrame struct {
 }
 
 type accessReply struct {
+	sealed    json.RawMessage
 	RequestID string `json:"request_id,omitempty"`
 	Op        string `json:"op,omitempty"`
 	CommonResponse
 	RetryAfter int `json:"retry_after,omitempty"`
+}
+
+func (r accessReply) MarshalJSON() ([]byte, error) {
+	if r.sealed != nil {
+		return r.sealed, nil
+	}
+	type plain accessReply
+	return json.Marshal(plain(r))
 }
 
 func (f accessFrame) reply(res CommonResponse) accessReply {
@@ -60,7 +72,18 @@ func parseAccessFrame(raw []byte) (accessFrame, *accessReply) {
 		return accessFrame{}, &r
 	}
 	switch f.Op {
+	case "secure":
+		if f.Sealed == "" || f.AppKey == "" || f.Token != "" || f.Data != nil {
+			r := f.failure(service.ErrBadRequest("invalid secure envelope"))
+			return accessFrame{}, &r
+		}
+		f.raw = raw
+		return f, nil
 	case "register", "activate", "heartbeat":
+		if f.AppKey != "" || f.Sealed != "" {
+			r := f.failure(service.ErrBadRequest("unexpected secure fields"))
+			return accessFrame{}, &r
+		}
 		return f, nil
 	default:
 		r := accessFrame{RequestID: f.RequestID}.failure(service.ErrBadRequest("invalid access operation"))
@@ -71,6 +94,8 @@ func parseAccessFrame(raw []byte) (accessFrame, *accessReply) {
 func (c *AccessController) executeFrame(ctx context.Context, f accessFrame) accessReply {
 	ctx = service.WithAuditOperator(ctx, "client")
 	switch f.Op {
+	case "secure":
+		return c.executeSecure(ctx, f)
 	case "register", "activate":
 		var cmd dto.RegisterCommand
 		if !decodeAccessJSON(f.Data, &cmd) || binding.Validator.ValidateStruct(&cmd) != nil {
