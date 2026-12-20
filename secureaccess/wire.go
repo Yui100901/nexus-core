@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -51,7 +52,7 @@ type Request struct {
 type proof struct {
 	Request
 	ProductID    uint   `json:"product_id"`
-	DevicePublic string `json:"device_public"`
+	DevicePublic string `json:"device_public,omitempty"`
 	ReplyKey     string `json:"reply_key"`
 }
 
@@ -70,6 +71,7 @@ type Pending struct {
 	issued               int64
 	verify               *ecdsa.PublicKey
 	replyKey             *ecdsa.PrivateKey
+	compact              bool
 	used                 atomic.Bool
 }
 
@@ -81,6 +83,8 @@ type Opened struct {
 	signing      *ecdsa.PrivateKey
 	replyKey     *ecdsa.PublicKey
 	hash         string
+	compact      bool
+	verified     *verifiedCredential
 }
 
 func decode(b []byte, v any) bool {
@@ -140,6 +144,10 @@ func decrypt(k *ecdsa.PrivateKey, e Envelope) (string, error) {
 // SealRequest generates its own ID, timestamp and ephemeral response key. The
 // device private key never has to be exported by its signer.
 func SealRequest(p Profile, signer crypto.Signer, req Request) ([]byte, *Pending, error) {
+	return sealRequest(p, signer, req, false)
+}
+
+func sealRequest(p Profile, signer crypto.Signer, req Request, compact bool) ([]byte, *Pending, error) {
 	if !p.valid() || signer == nil || !operation.MatchString(req.Op) ||
 		len(req.Data) == 0 || len(req.Data) > MaxFrame {
 		return nil, nil, ErrInvalid
@@ -171,7 +179,14 @@ func SealRequest(p Profile, signer crypto.Signer, req Request) ([]byte, *Pending
 	req.RequestID = hex.EncodeToString(nonce[:])
 	req.IssuedAt = time.Now().Unix()
 	req.AppKey = p.AppKey
-	signed, err := sign(signer, requestType, proof{
+	typ := requestType
+	if compact {
+		typ = compactRequestType
+		if req.Certificate != "" {
+			pub = "" // The verified certificate already contains the signing key.
+		}
+	}
+	signed, err := sign(signer, typ, proof{
 		Request: req, ProductID: p.ProductID,
 		DevicePublic: pub, ReplyKey: PublicKey(&replyKey.PublicKey),
 	})
@@ -184,7 +199,7 @@ func SealRequest(p Profile, signer crypto.Signer, req Request) ([]byte, *Pending
 	}
 	return raw, &Pending{
 		id: req.RequestID, appKey: p.AppKey, op: req.Op, hash: digest(signed),
-		issued: req.IssuedAt, verify: verify, replyKey: replyKey,
+		issued: req.IssuedAt, verify: verify, replyKey: replyKey, compact: compact,
 	}, nil
 }
 
@@ -201,25 +216,39 @@ func OpenRequest(keys Keys, p Profile, raw []byte) (*Opened, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	j, err := parseSigned(signed, requestType)
+	compact := strings.Contains(signed, "\n")
+	j, err := parseMessage(signed, compact, requestType, compactRequestType)
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	// Only use the submitted public key to verify possession. Nothing in the
-	// payload conveys authority until checked against server-side records.
-	var hint struct {
-		DevicePublic string `json:"device_public"`
-	}
-	if json.Unmarshal(j.UnsafePayloadWithoutVerification(), &hint) != nil {
+	// Parse once to locate the verification key. The parsed fields remain
+	// untrusted until the signature over exactly these bytes is verified.
+	untrusted := j.UnsafePayloadWithoutVerification()
+	var v proof
+	if !decode(untrusted, &v) {
 		return nil, ErrInvalid
 	}
-	device, err := parsePublic(hint.DevicePublic)
-	if err != nil {
-		return nil, ErrInvalid
+	var device *ecdsa.PublicKey
+	var verified *verifiedCredential
+	if compact && v.Certificate != "" {
+		if v.DevicePublic != "" {
+			return nil, ErrInvalid
+		}
+		c, pub, err := verifyCertificate(p, &keys.Signing.PublicKey, v.Certificate)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		verified = &verifiedCredential{profile: p, raw: v.Certificate, cert: c}
+		device = pub
+		v.DevicePublic = c.DevicePublic
+	} else {
+		device, err = parsePublic(v.DevicePublic)
+		if err != nil {
+			return nil, ErrInvalid
+		}
 	}
 	payload, err := j.Verify(device)
-	var v proof
-	if err != nil || !decode(payload, &v) || v.DevicePublic != hint.DevicePublic ||
+	if err != nil || !bytes.Equal(payload, untrusted) ||
 		v.DevicePublic == p.SigningKey || v.DevicePublic == p.EncryptionKey || v.DevicePublic == v.ReplyKey ||
 		v.RequestID != e.RequestID || v.AppKey != p.AppKey || v.ProductID != p.ProductID ||
 		!operation.MatchString(v.Op) || !fresh(v.IssuedAt) {
@@ -231,7 +260,7 @@ func OpenRequest(keys Keys, p Profile, raw []byte) (*Opened, error) {
 	}
 	return &Opened{
 		Request: v.Request, DevicePublic: v.DevicePublic,
-		signing: keys.Signing, replyKey: replyKey, hash: digest(signed),
+		signing: keys.Signing, replyKey: replyKey, hash: digest(signed), compact: compact, verified: verified,
 	}, nil
 }
 
@@ -252,7 +281,11 @@ func (o *Opened) SealResponse(raw []byte) ([]byte, error) {
 		!matchesReply(raw, o.Request.RequestID, o.Request.Op) {
 		return nil, ErrInvalid
 	}
-	signed, err := sign(o.signing, responseType, receipt{
+	typ := responseType
+	if o.compact {
+		typ = compactResponseType
+	}
+	signed, err := sign(o.signing, typ, receipt{
 		RequestID: o.Request.RequestID, AppKey: o.Request.AppKey, Op: o.Request.Op,
 		IssuedAt: time.Now().Unix(), RequestHash: o.hash, Reply: raw,
 	})
@@ -274,7 +307,7 @@ func (p *Pending) OpenResponse(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	j, err := parseSigned(signed, responseType)
+	j, err := parseMessage(signed, p.compact, responseType, compactResponseType)
 	if err != nil {
 		return nil, ErrInvalid
 	}

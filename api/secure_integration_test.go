@@ -72,7 +72,16 @@ func secureInput(s *simpleProductScenario, op string) secureaccess.Request {
 
 func secureCall(t *testing.T, p secureaccess.Profile, k *ecdsa.PrivateKey, req secureaccess.Request, send func([]byte) []byte, want int) gin.H {
 	t.Helper()
-	raw, pending, err := secureaccess.SealRequest(p, k, req)
+	return secureWireCall(t, p, k, req, send, want, false)
+}
+
+func secureWireCall(t *testing.T, p secureaccess.Profile, k *ecdsa.PrivateKey, req secureaccess.Request, send func([]byte) []byte, want int, compact bool) gin.H {
+	t.Helper()
+	seal := secureaccess.SealRequest
+	if compact {
+		seal = secureaccess.SealCompactRequest
+	}
+	raw, pending, err := seal(p, k, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,6 +369,43 @@ func testSecureBroker(t *testing.T) {
 	beat := secureBeat(t, s, p, k, d)
 	secureCall(t, p, k, beat, secureSocket(t, s), 200)
 	secureCall(t, p, k, beat, send, 200)
+	secureWireCall(t, p, k, beat, send, 200, true)
 	doJSON(t, s.router, "POST", "/licenses/"+uintString(s.licenseID)+"/force-offline", nil)
 	secureCall(t, p, k, beat, send, 403)
+}
+
+// Reuse one enrollment and session across versions. Replaying the exact
+// compact ciphertext on a different connection must fail before renewal.
+func TestSecureCompactInteroperability(t *testing.T) {
+	s, _ := secureScenario(t)
+	p, k := secureProfile(t, s, "enable"), secureSigner(t)
+	ws := secureSocket(t, s)
+	register := secureInput(s, "activate")
+	activation := secureWireCall(t, p, k, register, ws, 200, true)
+	beat := secureBeat(t, s, p, k, activation)
+	secureCall(t, p, k, beat, ws, 200)
+	server := httptest.NewTLSServer(s.router)
+	defer server.Close()
+	post := func(raw []byte) []byte {
+		res, err := server.Client().Post(server.URL+"/access/secure", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("secure status %d: %v", res.StatusCode, err)
+		}
+		return data
+	}
+	secureWireCall(t, p, k, beat, post, 200, true)
+	secureWireCall(t, p, k, beat, func(raw []byte) []byte { post(raw); return ws(raw) }, 409, true)
+	resume := secureInput(s, "resume")
+	resume.Certificate, resume.Token = beat.Certificate, beat.Token
+	renewed := secureWireCall(t, p, k, resume, ws, 200, true)
+	secureCall(t, p, k, beat, ws, 403)
+	beat.Token = renewed["session_token"].(string)
+	secureCall(t, p, k, beat, post, 200)
+	doJSON(t, s.router, "POST", "/licenses/"+uintString(s.licenseID)+"/force-offline", nil)
+	secureWireCall(t, p, k, beat, post, 403, true)
 }

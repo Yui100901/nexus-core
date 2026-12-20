@@ -81,18 +81,24 @@ var (
 	idPattern  = regexp.MustCompile("^[0-9a-f]{32}$")
 )
 
+// Canonical DER header for id-ecPublicKey, named curve prime256v1 and a
+// 65-byte uncompressed SEC 1 point. Check the exact representation before
+// x509 validates the point instead of serializing a second time after parsing.
+const p256SPKI = "\x30\x59\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01" +
+	"\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00"
+
 func parsePublic(encoded string) (*ecdsa.PublicKey, error) {
 	// A P-256 SubjectPublicKeyInfo is 91 bytes.
 	if len(encoded) != 122 {
 		return nil, ErrInvalid
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	if err != nil {
+	if err != nil || len(b) != 91 || string(b[:len(p256SPKI)]) != p256SPKI {
 		return nil, ErrInvalid
 	}
 	k, err := x509.ParsePKIXPublicKey(b)
 	p, ok := k.(*ecdsa.PublicKey)
-	if err != nil || !ok || PublicKey(p) != encoded {
+	if err != nil || !ok || p.Curve != elliptic.P256() {
 		return nil, ErrInvalid
 	}
 	return p, nil
@@ -157,6 +163,14 @@ func sign(key crypto.Signer, typ string, v any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if typ == compactRequestType || typ == compactResponseType {
+		// RFC 7515 Appendix F. Both parts remain inside the same JWE.
+		detached, err := obj.DetachedCompactSerialize()
+		if err != nil {
+			return "", err
+		}
+		return detached + "\n" + string(payload), nil
+	}
 	return obj.CompactSerialize()
 }
 
@@ -182,15 +196,17 @@ type Certificate struct {
 	Serial       string `json:"serial"`
 }
 
-func (c Certificate) valid() bool {
-	_, err := parsePublic(c.DevicePublic)
-	return err == nil && c.ProductID != 0 && c.NodeID != 0 && c.LicenseID != 0 &&
-		idPattern.MatchString(c.AppKey) && c.Serial != "" && len(c.Serial) <= 128
+func (c Certificate) verifiedPublic() (*ecdsa.PublicKey, error) {
+	if c.ProductID == 0 || c.NodeID == 0 || c.LicenseID == 0 ||
+		!idPattern.MatchString(c.AppKey) || c.Serial == "" || len(c.Serial) > 128 {
+		return nil, ErrInvalid
+	}
+	return parsePublic(c.DevicePublic)
 }
 
 // SignCertificate signs a validated enrollment using the application signing key.
 func SignCertificate(keys Keys, c Certificate) (string, error) {
-	if !c.valid() || !keys.Profile(c.ProductID, c.AppKey).valid() {
+	if _, err := c.verifiedPublic(); err != nil || !keys.Profile(c.ProductID, c.AppKey).valid() {
 		return "", ErrInvalid
 	}
 	return sign(keys.Signing, certificateType, c)
@@ -203,14 +219,24 @@ func VerifyCertificate(p Profile, raw string) (Certificate, error) {
 	if err != nil || !p.valid() {
 		return Certificate{}, ErrInvalid
 	}
+	c, _, err := verifyCertificate(p, k, raw)
+	return c, err
+}
+
+// The caller must establish that signing is the signing key of the profile.
+func verifyCertificate(p Profile, signing *ecdsa.PublicKey, raw string) (Certificate, *ecdsa.PublicKey, error) {
 	j, err := parseSigned(raw, certificateType)
 	if err != nil {
-		return Certificate{}, ErrInvalid
+		return Certificate{}, nil, ErrInvalid
 	}
-	b, err := j.Verify(k)
+	b, err := j.Verify(signing)
 	var c Certificate
-	if err != nil || !decode(b, &c) || !c.valid() || c.ProductID != p.ProductID || c.AppKey != p.AppKey {
-		return Certificate{}, ErrInvalid
+	if err != nil || !decode(b, &c) || c.ProductID != p.ProductID || c.AppKey != p.AppKey {
+		return Certificate{}, nil, ErrInvalid
 	}
-	return c, nil
+	device, err := c.verifiedPublic()
+	if err != nil {
+		return Certificate{}, nil, ErrInvalid
+	}
+	return c, device, nil
 }

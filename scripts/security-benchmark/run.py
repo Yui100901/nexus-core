@@ -111,7 +111,9 @@ def security_env():
 
 def trial(a, root, pair, label, apps, passwords, server_pass):
     print(f"pair {pair} {label}", flush=True)
-    secure = label == "after"
+    secure = label == "after" or not a.legacy_before
+    compact = label == "after" and not a.candidate_v1
+    runner = apps["baseline_runner" if label == "before" else "runner"]
     with tempfile.TemporaryDirectory(prefix="nexus-ephemeral-", dir=a.work_root) as d, contextlib.ExitStack() as stack:
         work = Path(d).resolve()
         service, gateway, broker = free_ports()
@@ -137,16 +139,18 @@ def trial(a, root, pair, label, apps, passwords, server_pass):
                           NEXUS_ACCESS_QUEUE_SIZE="1024", NEXUS_ACCESS_QUEUE_TIMEOUT_MS="8000")
         if secure:
             server_env.update(security_env())
+        if a.timing and label == "after":
+            server_env["NEXUS_ACCESS_TIMING"] = "1"
         svc = launch(stack, work, "service", [apps[label]], server_env, a.server_cpu, 3)
         ready(svc, lambda: "MQTT access subscribed" in (work / "service.log").read_text(), "service")
         (work / "setup.json").write_text(json.dumps({
             "Admin": admin, "Devices": a.devices, "Workers": a.workers,
-            "SteadyRounds": a.steady, "MixedRounds": a.mixed, "Secure": secure, "Passwords": passwords,
+            "SteadyRounds": a.steady, "MixedRounds": a.mixed, "Secure": secure, "Compact": compact, "Passwords": passwords,
             "ServicePort": service, "GatewayPort": gateway, "BrokerPort": broker, "ServerPID": svc.pid,
             "Clock": os.sysconf("SC_CLK_TCK")}))
         gw = launch(stack, work, "proxy", [apps["runner"], "proxy"], env, a.proxy_cpu, 2)
         ready(gw, lambda: gateway_ready(gateway), "gateway")
-        out = sp.run(["taskset", "-c", a.driver_cpu, apps["runner"]], cwd=work, env=dict(env, GOMAXPROCS="3"),
+        out = sp.run(["taskset", "-c", a.driver_cpu, runner], cwd=work, env=dict(env, GOMAXPROCS="3"),
                      stdout=sp.PIPE, timeout=260, check=True)
         phases = json.loads(out.stdout)
         db = sqlite_snapshot(work / "fixture.db")
@@ -157,12 +161,30 @@ def trial(a, root, pair, label, apps, passwords, server_pass):
                     for i, p in enumerate(phases))
         valid &= db["activated"] == db["bound"] == a.devices
         valid &= db["added_hours"] == db["renewals"] == a.devices // 20 * a.mixed
-        return {"pair": pair, "label": label, "valid": valid, "phases": phases, "database": db}
+        record = {"pair": pair, "label": label, "valid": valid, "phases": phases, "database": db}
+        if a.timing and label == "after":
+            allowed = {"requests", "admitted", "opened", "processed", "queue_us", "open_us",
+                       "business_us", "seal_us", "db_wait_count", "db_wait_us"}
+            record["timing"] = []
+            for line in (work / "service.log").read_text().splitlines():
+                _, marker, fields = line.partition("access_timing ")
+                if marker:
+                    row = {}
+                    for field in fields.split():
+                        name, _, value = field.partition("=")
+                        if name in allowed and value.isdecimal():
+                            row[name] = int(value)
+                    if set(row) == allowed:
+                        record["timing"].append(row)
+        return record
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--before", type=Path, required=True, help="2a7cff3 Go source directory")
+    p.add_argument("--before", type=Path, required=True, help="baseline checkout with its own secure SDK and load driver")
+    p.add_argument("--legacy-before", action="store_true", help="explicitly select the pre-security baseline for historical replay")
+    p.add_argument("--candidate-v1", action="store_true", help="keep v1 on both sides of a strict comparison")
+    p.add_argument("--timing", action="store_true", help="collect numeric timing windows on the candidate in a separate diagnostic run")
     p.add_argument("--after", type=Path, required=True, help="final Go source directory with secureaccess")
     p.add_argument("--work-root", type=Path, required=True, help="directory for disposable SQLite files")
     p.add_argument("--output", type=Path, required=True, help="new JSON file")
@@ -188,7 +210,13 @@ def main():
         apps = {v: root / v for v in ("before", "after", "runner")}
         build(a.before, apps["before"], ["."])
         build(a.after, apps["after"], ["."])
-        build(a.after, apps["runner"], [HERE / "driver.go", HERE / "secure.go"])
+        # Each checkout supplies its own SDK. Keep the TLS proxy identical.
+        build(a.after, apps["runner"], ["./scripts/security-benchmark"])
+        if a.legacy_before:
+            apps["baseline_runner"] = apps["runner"]
+        else:
+            apps["baseline_runner"] = root / "baseline_runner"
+            build(a.before, apps["baseline_runner"], ["./scripts/security-benchmark"])
         passwords, server_pass = fixture(root, a.devices)
         result = {
             "before": revision(a.before), "after": revision(a.after),

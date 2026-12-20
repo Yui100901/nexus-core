@@ -46,7 +46,11 @@ func (d *device) secureCall(op string) (reply, error) {
 		payload["request_session"] = true
 	}
 	req.Data = encode(payload)
-	raw, pending, err := secureaccess.SealRequest(profile, d.secure.signer, req)
+	seal := secureaccess.SealRequest
+	if cfg.Compact {
+		seal = secureaccess.SealCompactRequest
+	}
+	raw, pending, err := seal(profile, d.secure.signer, req)
 	if err != nil {
 		return reply{}, errors.New("request seal failed")
 	}

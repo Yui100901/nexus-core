@@ -32,7 +32,8 @@ type Map = map[string]any
 type config struct {
 	Devices, Workers, SteadyRounds, MixedRounds, Clock, ServerPID int
 	ServicePort, GatewayPort, BrokerPort                          int
-	Secure                                                        bool
+	Secure, Compact                                               bool
+	Shard, Shards                                                 int
 	Admin                                                         string
 	Passwords                                                     map[string]string
 }
@@ -53,6 +54,10 @@ func main() {
 	}
 	transport := &http.Transport{MaxIdleConns: cfg.Workers + 10, MaxIdleConnsPerHost: cfg.Workers + 10, MaxConnsPerHost: cfg.Workers + 10, TLSClientConfig: tlsConfig, Proxy: nil}
 	httpClient = &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if len(os.Args) == 2 && os.Args[1] == "capacity" {
+		runCapacity()
+		return
+	}
 	run()
 }
 func proxy() {
@@ -138,6 +143,7 @@ type grant struct {
 	Key string `json:"license_key"`
 }
 type reply struct {
+	Interval  int       `json:"heartbeat_interval"`
 	ProductID uint      `json:"product_id"`
 	LicenseID uint      `json:"license_id"`
 	NodeID    uint      `json:"node_id"`
@@ -157,6 +163,7 @@ type device struct {
 	inbox                   chan []byte
 	secure                  *secureDevice
 	sent, received          int
+	lastResponse            time.Time
 }
 
 func (d *device) open() error {
@@ -295,6 +302,9 @@ func (d *device) access(op string) error {
 			return errors.New("missing or mismatched seat")
 		}
 	} else {
+		if cfg.Shards > 0 && r.Interval != 60 {
+			return errors.New("unexpected heartbeat interval")
+		}
 		if !r.Bound || r.Session == "" {
 			return errors.New("binding or session missing")
 		}
@@ -305,6 +315,7 @@ func (d *device) access(op string) error {
 }
 
 type sample struct {
+	gap      time.Duration
 	Phase    string `json:"phase"`
 	Op       string `json:"op"`
 	Proto    string `json:"proto"`
@@ -345,6 +356,13 @@ func (j job) execute(phase string) sample {
 		s.Received = j.d.received
 	}
 	s.Elapsed = time.Since(start).Microseconds()
+	if cfg.Shards > 0 && j.op == "heartbeat" && err == nil {
+		now := time.Now()
+		if !j.d.lastResponse.IsZero() {
+			s.gap = now.Sub(j.d.lastResponse)
+		}
+		j.d.lastResponse = now
+	}
 	if err != nil {
 		s.Error = err.Error()
 	}
@@ -452,6 +470,20 @@ func phase(name string, waves [][]job) Map {
 		breakdown[k] = summary(v)
 	}
 	results["detail"] = breakdown
+	if cfg.Shards > 0 {
+		// Merge successful per-request timings across load-generator processes.
+		results["origin_ns"] = start.UnixNano()
+		var gap time.Duration
+		times := make([]int64, 0, len(all))
+		for _, item := range all {
+			if item.Error == "" {
+				times = append(times, item.Elapsed)
+				gap = max(gap, item.gap)
+			}
+		}
+		results["times_us"] = times
+		results["max_gap_s"] = gap.Seconds()
+	}
 	return results
 }
 func seats() int {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -14,6 +15,8 @@ import (
 type accessGate struct {
 	active, waiting chan struct{}
 	wait            time.Duration
+	timers          sync.Pool
+	timing          *accessTiming
 }
 
 func newAccessGate() *accessGate {
@@ -29,11 +32,15 @@ func newAccessGate() *accessGate {
 		}
 		return n
 	}
-	return &accessGate{
+	g := &accessGate{
 		active:  make(chan struct{}, setting("NEXUS_ACCESS_CONCURRENCY", 4, 1, 65536)),
 		waiting: make(chan struct{}, setting("NEXUS_ACCESS_QUEUE_SIZE", 1024, 0, 65536)),
 		wait:    time.Duration(setting("NEXUS_ACCESS_QUEUE_TIMEOUT_MS", 8000, 1, 60000)) * time.Millisecond,
 	}
+	if setting("NEXUS_ACCESS_TIMING", 0, 0, 1) == 1 {
+		g.timing = newAccessTiming()
+	}
+	return g
 }
 
 func (g *accessGate) acquire(ctx context.Context) bool {
@@ -51,13 +58,34 @@ func (g *accessGate) acquire(ctx context.Context) bool {
 	default:
 		return false
 	}
-	wait, cancel := context.WithTimeout(ctx, g.wait)
-	defer cancel()
+	// The queue only needs a deadline and the caller's cancellation signal.
+	// Avoid adding/removing a child context for every contended handoff.
+	deadline := time.Now().Add(g.wait)
+	if parent, ok := ctx.Deadline(); ok && parent.Before(deadline) {
+		deadline = parent
+	}
+	timer, _ := g.timers.Get().(*time.Timer)
+	if timer == nil {
+		timer = time.NewTimer(time.Until(deadline))
+	} else {
+		timer.Reset(time.Until(deadline))
+	}
+	defer func() {
+		timer.Stop()
+		// Go 1.23+ synchronous timers guarantee Reset cannot receive a
+		// stale tick. Discard legacy buffered timers (asynctimerchan=1).
+		if cap(timer.C) == 0 {
+			g.timers.Put(timer)
+		}
+	}()
 	select {
-	case <-wait.Done():
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
 		return false
 	case g.active <- struct{}{}:
-		if wait.Err() != nil {
+		// A timeout or cancellation can race a slot becoming available.
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
 			<-g.active
 			return false
 		}

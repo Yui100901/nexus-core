@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -118,16 +119,32 @@ func (c *AccessController) secureHTTP(ctx *gin.Context) {
 // The only permissible cleartext responses are failures before a trusted reply
 // key is available, overload and unrecoverable errors. Never expose raw results.
 func (c *AccessController) executeSecure(ctx context.Context, f accessFrame) accessReply {
+	timing := c.gate.timing
+	var sample accessSample
+	if timing != nil {
+		sample.start = time.Now()
+		// Release the gate before aggregating or writing a summary.
+		defer func() { timing.add(sample, time.Now()) }()
+	}
 	if !c.gate.acquire(ctx) {
 		return f.reply(accessOverloaded())
 	}
 	defer func() { <-c.gate.active }()
+	if timing != nil {
+		sample.enter = time.Now()
+	}
 	ctx, opened, err := service.OpenSecure(service.WithAuditOperator(ctx, "client"), f.AppKey, f.raw)
 	if err != nil {
 		return f.failure(err)
 	}
+	if timing != nil {
+		sample.open = time.Now()
+	}
 	req := opened.Request
 	result, err := c.runSecure(ctx, req)
+	if timing != nil {
+		sample.business = time.Now()
+	}
 	res := CommonResponse{Code: 200, Message: "ok", Data: result}
 	if err != nil {
 		res = accessError(err)

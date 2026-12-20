@@ -88,7 +88,7 @@ func verifyDeviceProof(ctx context.Context, productID uint, deviceCode string) e
 		return invalidDevice()
 	}
 	if req.Certificate != "" {
-		cert, err := secureaccess.VerifyCertificate(p.profile, req.Certificate)
+		cert, err := p.opened.VerifyCertificate(p.profile)
 		if err != nil || cert.DevicePublic != p.opened.DevicePublic {
 			return invalidDevice()
 		}

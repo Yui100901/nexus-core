@@ -63,16 +63,18 @@ def generate(path):
     def fmt(values):
         return f"{num(values[0])} → {num(values[1])}"
 
+    baseline = "兼容接入" if a.get("legacy_before",True) else "严格认证 v1"
+    candidate = "严格认证 v1" if a.get("candidate_v1", True) else "严格认证 v2"
     lines = ["# Nexus Core 多协议混合压测", "",
              f"基线 [{report['before'][:7]}](https://github.com/Yui100901/nexus-core/commit/{report['before']})，"
-             f"加固版 [{report['after'][:7]}](https://github.com/Yui100901/nexus-core/commit/{report['after']})。"
-             "两个版本均使用 TLS 1.3。测量完整升级对业务的影响，包含凭据摘要、授权检查、请求防重放、签名验签、加解密和 SQLite 写入等变化。", ""]
+             f"候选版 [{report['after'][:7]}](https://github.com/Yui100901/nexus-core/commit/{report['after']})。"
+             f"两个版本均使用 TLS 1.3。基线使用{baseline}，候选版使用{candidate}。测量服务、SDK 和 SQLite 的整体变化。", ""]
     passed = all(r["valid"] for r in report["runs"])
     if not passed:
         lines.extend(["**存在请求失败或状态不一致。** 请先检查原始数据的 errors 和 database 字段。延迟统计只含成功请求。", ""])
     lines.extend([f"每版 {a['pairs']} 轮，每轮 {n:,} 台，HTTPS、WSS、MQTT TLS 各 {n//3:,} 台，共用 {a['workers']} 个客户端并发任务。每版共计 {a['pairs']*total:,} 次业务操作。", "",
                   "## 业务吞吐与延迟", "",
-                  "箭头左侧为基线，右侧为加固版。吞吐为每秒成功业务操作数。延迟单位为毫秒。先按单轮求分位数，再按版本取各轮中位数。", ""])
+                  "箭头左侧为基线，右侧为候选版。吞吐为每秒成功业务操作数。延迟单位为毫秒。先按单轮求分位数，再按版本取各轮中位数。", ""])
     rows = []
     for phase, description in PHASES.items():
         throughput = med(phase, "successful_ops_s")
@@ -85,7 +87,7 @@ def generate(path):
         db = r["database"]
         attempts = sum(ps[name]["attempts"] for name in PHASES)
         fail = sum(ps[name]["attempts"]-ps[name]["success"] for name in PHASES)
-        version = "基线" if r["label"] == "before" else "加固"
+        version = "基线" if r["label"] == "before" else "候选"
         rows.append([f"{r['pair']} {version}", f"{fail}/{attempts} ({fail*100/attempts:.3f}%)", f"{db['activated']}/{db['bound']}",
                      " → ".join(str(ps[name]["seats"]) for name in PHASES),
                      f"{db['renewals']}/{db['added_hours']}", num(ps["steady"]["successful_ops_s"]), num(ps["mixed"]["successful_ops_s"]),
@@ -112,7 +114,7 @@ def generate(path):
     lines.extend(["## 条件和边界","",
         f"- {h['os']} {h['machine']}，{h['model']}，{h['go']}，{h['broker']}。服务端使用逻辑 CPU {a['server_cpu']}，驱动 {a['driver_cpu']}，代理 {a['proxy_cpu']}，Broker {a['broker_cpu']}。进程固定核范围，云端其他负载仍可能影响时延。",
         f"- 单机 SQLite，文件系统类型标识 {h['file_system']}，WAL、FULL、单连接，内存席位。接入队列并发 4，排队上限 1024。管理端远控关闭。每台设备拥有一张独立 License，最多绑定一台且允许一个席位。",
-        "- 基线用 License Key 注册，以短期会话心跳。加固版走严格产品策略，签名和加密收发，每台设备独立 P-256 软件密钥。HTTPS 和 WSS 通过同机 TLS 代理，MQTT 通过启用 ACL 的 TLS Broker，QoS 1，禁用 retain。端上硬件签名耗时、真实广域网和证书供应链不在测量范围内。",
+        "- 两端用 License Key 注册，以短期会话心跳。严格模式每台设备使用独立 P-256 软件密钥、签名和加密收发。HTTPS 和 WSS 通过同机 TLS 代理，MQTT 通过启用 ACL 的 TLS Broker，QoS 1，禁用 retain。端上硬件签名耗时、真实广域网和证书供应链不在测量范围内。",
         f"- 相邻两轮版本顺序交替。预发证、生成设备密钥、预热 HTTPS 连接、建立长连接及订阅均在业务计时前完成。注册阶段 HTTPS 自动激活，WSS 与 MQTT 各有一半使用显式 activate。每台设备随后发首跳，连续心跳 {a['steady']} 轮，再进行 {a['mixed']} 轮心跳混合续期，每 20 个心跳附加一次 HTTPS 管理端续期。",
         "- 采用闭环并发，每波设备均完成后进入下一波，不按生产环境的 60 秒节拍等待。没有客户端业务重试。P50/P95/P99 使用成功请求近邻秩统计。总耗时包括每波调度及末尾排空。CPU 从 Linux 进程统计读取，短阶段受采样粒度影响。",
         "- 本试验测量指定负载下的吞吐与正确性。没有逐级加压到饱和或进行长时间稳定性试验，不能据此推算最大在线设备数。", ""])
