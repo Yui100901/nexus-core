@@ -69,7 +69,12 @@ func confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, 
 		if denied = ctx.Err(); denied != nil {
 			return nil
 		}
-		id, err := resolveHeartbeat(commitCtx, tx, product, version, "", req.Token)
+		lookup, snapshot, err := readSignedHeartbeat(commitCtx, tx, product, version, device, req.Token)
+		if err != nil {
+			denied = WrapInternal("read signed heartbeat", err)
+			return nil
+		}
+		id, err := validateHeartbeatLookup(commitCtx, tx, lookup, version, "", req.Token)
 		if err != nil {
 			denied = err
 			return nil
@@ -83,7 +88,7 @@ func confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, 
 		if err := tx.Exec("SAVEPOINT heartbeat_write").Error; err != nil {
 			return err
 		}
-		b, denied = admitHeartbeat(ctx, tx, id, product, device, "", req.Token, true)
+		b, denied = admitHeartbeatSnapshot(ctx, tx, snapshot, product, device, "", req.Token, true)
 		if denied == nil {
 			denied = ctx.Err()
 		}
