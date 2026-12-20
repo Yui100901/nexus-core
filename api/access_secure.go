@@ -162,13 +162,13 @@ func (c *AccessController) runSecure(ctx context.Context, r secureaccess.Request
 		if !decodeAccessJSON(r.Data, &cmd) || binding.Validator.ValidateStruct(&cmd) != nil {
 			return nil, service.ErrBadRequest("invalid device identity")
 		}
+		if r.Op == "heartbeat" {
+			return c.as.SecureHeartbeat(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode)
+		}
 		if err := service.AcceptProof(ctx, cmd.ProductID, cmd.DeviceCode); err != nil {
 			return nil, err
 		}
-		if r.Op == "resume" {
-			return c.as.Resume(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode)
-		}
-		return c.as.HeartbeatSession(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, r.Token)
+		return c.as.Resume(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode)
 	default:
 		return nil, service.ErrBadRequest("invalid secure operation")
 	}

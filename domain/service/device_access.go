@@ -72,6 +72,13 @@ func OpenSecure(ctx context.Context, appKey string, raw []byte) (context.Context
 var cleanupCounter atomic.Uint64
 
 func AcceptProof(ctx context.Context, productID uint, deviceCode string) error {
+	if err := verifyDeviceProof(ctx, productID, deviceCode); err != nil {
+		return err
+	}
+	return claimProof(global.DB.WithContext(ctx), proofOf(ctx).opened.Request)
+}
+
+func verifyDeviceProof(ctx context.Context, productID uint, deviceCode string) error {
 	p := proofOf(ctx)
 	if p == nil || productID == 0 || productID != p.profile.ProductID || deviceCode == "" {
 		return invalidDevice()
@@ -92,11 +99,14 @@ func AcceptProof(ctx context.Context, productID uint, deviceCode string) error {
 			return invalidDevice()
 		}
 	}
+	return nil
+}
+
+func claimProof(db *gorm.DB, req secureaccess.Request) error {
 	now := time.Now().Unix()
 	if req.IssuedAt < now-secureaccess.ClockSkewSeconds || req.IssuedAt > now+secureaccess.ClockSkewSeconds {
 		return invalidDevice()
 	}
-	db := global.DB.WithContext(ctx)
 	r := db.Exec("INSERT INTO access_nonce(id,expires) VALUES (?,?) ON CONFLICT(id) DO NOTHING", req.AppKey+":"+req.RequestID, req.IssuedAt+secureaccess.ClockSkewSeconds)
 	if r.Error != nil {
 		return WrapInternal("claim request id", r.Error)
@@ -112,12 +122,16 @@ func AcceptProof(ctx context.Context, productID uint, deviceCode string) error {
 	return nil
 }
 
-// All enrollment and heartbeat entry points, including legacy HTTP, arrive here.
 func requireAccessPolicy(ctx context.Context, db *gorm.DB, product uint) error {
 	app, err := application(db, product)
 	if err != nil {
 		return err
 	}
+	return checkAccessPolicy(ctx, app)
+}
+
+// All enrollment and heartbeat entry points, including legacy HTTP, arrive here.
+func checkAccessPolicy(ctx context.Context, app model.AccessApplication) error {
 	p := proofOf(ctx)
 	if p == nil {
 		if app.ProductID != 0 {
