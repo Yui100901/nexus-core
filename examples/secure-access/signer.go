@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"nexus-core/deviceidentity"
 )
 
 // The sample assumes a trusted parent directory. On Windows protect it via ACL.
@@ -27,6 +29,9 @@ func privatePath(path string, directory bool) error {
 
 // A hardware implementation can return a non-exportable P-256 crypto.Signer.
 func deviceSigner(dir string, create bool) (crypto.Signer, error) {
+	if handle, set := os.LookupEnv("NEXUS_TPM_HANDLE"); set {
+		return deviceidentity.OpenTPM(handle)
+	}
 	path := filepath.Join(dir, "device.p8")
 	err := privatePath(path, false)
 	if create && errors.Is(err, os.ErrNotExist) {
