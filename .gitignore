@@ -17,3 +17,10 @@ gen
 *.sqlite3-wal
 *.sqlite3-shm
 *.sqlite3-journal
+
+# Local signing material and license digests
+/data/license-hmac.key*
+/data/.license-hmac-*
+/data/access-keys/
+*.key
+*.pem

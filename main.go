@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -63,14 +64,20 @@ func main() {
 		panic(err)
 	}
 	cfg := global.LoadConfig()
+	server, err := newTransport(cfg, api.WebEngine)
+	if err != nil {
+		panic(err)
+	}
 	fmt.Println("Nexus Core starting...")
 	base.MainDBManager = base.InitDBManager(cfg.DBConfig)
 	global.DB = base.MainDBManager.GetDefaultDB()
 	base.AutoMigrate(global.DB)
+	if err := base.EnableLicenseHMAC(global.DB); err != nil {
+		panic(err)
+	}
 	if err := service.ReconcileControlCommands(context.Background(), global.DB); err != nil {
 		panic(fmt.Sprintf("reconcile control commands: %v", err))
 	}
-	r := api.WebEngine
 
 	// register default routes
 	access := api.RegisterDefaultRoutes()
@@ -117,26 +124,26 @@ func main() {
 		}
 	}
 
+	if server.TLSConfig != nil {
+		swaggerUrl = strings.Replace(swaggerUrl, "http://localhost:", "https://localhost:", 1)
+	}
+	if os.Getenv("NEXUS_TRANSPORT") == "proxy" {
+		swaggerUrl = "use the public HTTPS proxy URL"
+	}
 	fmt.Println("Swagger UI: ", swaggerUrl)
 	// optionally open browser if enabled
-	if cfg.AutoOpenBrowser && cfg.SwaggerEnabled {
+	if cfg.AutoOpenBrowser && cfg.SwaggerEnabled && os.Getenv("NEXUS_TRANSPORT") != "proxy" {
 		go func() {
 			time.Sleep(500 * time.Millisecond)
 			openBrowser(swaggerUrl)
 		}()
 	}
 
-	addr := fmt.Sprintf(":%d", cfg.Port)
-	server := &http.Server{
-		Addr:    addr,
-		Handler: r,
-	}
-
 	server.RegisterOnShutdown(access.CloseWebSockets)
 
 	// run server in background
 	go func() {
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := listen(server); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			panic(err)
 		}
 	}()

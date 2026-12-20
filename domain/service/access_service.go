@@ -8,6 +8,7 @@ import (
 	"nexus-core/domain/entity"
 	"nexus-core/global"
 	"nexus-core/monitor"
+	"nexus-core/persistence/licensekey"
 	"nexus-core/persistence/model"
 	"time"
 
@@ -291,7 +292,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	if err != nil {
 		return nil, WrapInternal("get license failed", err)
 	}
-	if license == nil || (sessionToken == "" && license.LicenseKey != licenseKey) {
+	if license == nil || (sessionToken == "" && license.LicenseKey != licensekey.Storage(db, licenseKey)) {
 		if sessionToken != "" {
 			return nil, invalidAccessSession()
 		}
