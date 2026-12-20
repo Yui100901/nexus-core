@@ -9,14 +9,15 @@ import (
 const DefaultSQLitePath = "./data/nexus-core.db"
 
 type Config struct {
-	Port            int           `yaml:"port"`
-	DBConfig        *DBConfig     `yaml:"db_list"`
-	SwaggerEnabled  bool          `yaml:"swagger_enabled"`
-	AutoOpenBrowser bool          `yaml:"auto_open_browser"`
-	SwaggerURL      string        `yaml:"swagger_url"`
-	SwaggerDocURL   string        `yaml:"swagger_doc_url"`
-	MQTT            MQTTConfig    `yaml:"mqtt"`
-	Control         ControlConfig `yaml:"control"`
+	Port            int              `yaml:"port"`
+	DBConfig        *DBConfig        `yaml:"db_list"`
+	SwaggerEnabled  bool             `yaml:"swagger_enabled"`
+	AutoOpenBrowser bool             `yaml:"auto_open_browser"`
+	SwaggerURL      string           `yaml:"swagger_url"`
+	SwaggerDocURL   string           `yaml:"swagger_doc_url"`
+	MQTT            MQTTConfig       `yaml:"mqtt"`
+	MQTTAccess      MQTTAccessConfig `yaml:"mqtt_access"`
+	Control         ControlConfig    `yaml:"control"`
 }
 
 type DBConfig struct {
@@ -39,6 +40,16 @@ type MQTTConfig struct {
 	Username              string `yaml:"username"`
 	Password              string `yaml:"password"`
 	PublishTimeoutSeconds int    `yaml:"publish_timeout_seconds"`
+}
+
+// MQTTAccessConfig is independent of the short-lived remote control publisher.
+type MQTTAccessConfig struct {
+	Enabled     bool   `yaml:"enabled"`
+	BrokerURL   string `yaml:"broker_url"`
+	ClientID    string `yaml:"client_id"`
+	Username    string `yaml:"username"`
+	Password    string `yaml:"password"`
+	TopicPrefix string `yaml:"topic_prefix"`
 }
 
 type ControlConfig struct {

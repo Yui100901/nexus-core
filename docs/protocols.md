@@ -1,6 +1,6 @@
 # 设备接入与协议选择
 
-只做订阅校验时，可选择 HTTPS 或原生 WebSocket。需要从服务端发起操作时，再按设备网络条件选择一种控制协议。一个节点可以为不同服务分别选择协议。对同一绑定的同一服务再次上报能力会改写上次的选择。
+只做订阅校验时，可选择 HTTPS、原生 WebSocket 或 MQTT。需要从服务端发起操作时，再按设备网络条件选择一种控制协议。一个节点可以为不同服务分别选择协议。对同一绑定的同一服务再次上报能力会改写上次的选择。
 
 ## 对照表
 
@@ -8,15 +8,16 @@
 | --- | --- | --- | --- |
 | 桌面软件、命令行工具、后台进程只校验授权 | 设备向服务端发 HTTP POST | 注册返回会话，心跳返回在线确认、权益与到期时间 | [完整 Bash 演练](api-examples.md) · [Go 示例](../cmd/demo-product/main.go) |
 | 通过长连接校验授权 | 设备连接 `/access/ws` | 发送注册或激活帧，随后逐次发送心跳，逐条返回结果 | [消息格式](native-access.md) · [Go 客户端](../examples/access-ws/README.md) |
+| 通过 Broker 校验授权 | 设备和服务端都主动连接 MQTT Broker | 独立请求与响应主题，QoS 1，逐条确认注册、激活和心跳 | [配置和 ACL](mqtt-access.md) · [Go 客户端](../examples/access-mqtt/README.md) |
 | 同一内网内可提供回调地址的节点 | 服务端向节点的 HTTP 端点发 POST | 正文只有转换后的参数，在 HTTP 响应中返回结果 | [Python 回调示例](control-examples.md#http) |
 | 防火墙后只允许主动出站的桌面程序 | 节点主动建立 WebSocket 长连接 | 同一连接接收指令、返回进度或结果 | [连接与上报](control-examples.md#websocket) · [Go 应答节点](../examples/ws-node/main.go) |
 | 已使用消息代理的终端或网关 | 节点订阅 MQTT 主题，服务端向 Broker 发布 | QoS 1，节点执行后另用 HTTP 提交回执 | [本机 Broker 和示例](mqtt-integration.md#本机单次应答示例) · [Go 订阅节点](../examples/mqtt-node/main.go) |
 
-**协议边界**　订阅接入和远控分开配置。WebSocket 订阅走 `/access/ws`，远控走 `/node-control/ws`。连接存活、MQTT 订阅确认及控制回执都不刷新在线席位。文档中的明文地址限于回环演练，跨主机使用 HTTPS、WSS 和受保护的 Broker 连接。
+**协议边界**　订阅接入和远控分开配置。WebSocket 订阅走 `/access/ws`，远控走 `/node-control/ws`。MQTT 订阅接入使用 `mqtt_access`，远控发布使用 `mqtt`。连接存活、MQTT 订阅确认及控制回执都不刷新在线席位。文档中的明文地址限于回环演练，跨主机使用 HTTPS、WSS 和受保护的 Broker 连接。
 
 ## 只接入授权
 
-下面以 HTTP 为例。WebSocket 客户端可直接使用[原生消息](native-access.md)，不需要先发 HTTP 注册请求。
+下面以 HTTP 为例。WebSocket 和 [MQTT 客户端](mqtt-access.md)可直接使用[原生消息](native-access.md)，不需要先发 HTTP 注册请求。
 
 1. 业务后端发证并安全交付 Key。设备保存服务地址、稳定设备码、产品 ID、已发布的版本号和自己的凭据。不要内置管理员令牌。
 2. 向 `POST /access/register` 提交上述身份字段与 `request_session: true`。如果同一绑定已有有效会话，优先复用会话心跳。轮换时需要原会话。参见[注册和会话示例](access-sessions.md)。
@@ -48,12 +49,11 @@
 
 ## 设备只能使用其他协议时
 
-下面是已有设备网关的适配建议。Nexus Core 没有内置 gRPC、JSON-RPC 或 MQTT 授权监听器。网关需要将设备请求转换为上文的两个 HTTP 接口，保持每台设备的真实身份和请求顺序。
+下面是已有设备网关的适配建议。Nexus Core 没有内置 gRPC 或 JSON-RPC 授权监听器。网关需要将设备请求转换为上文的两个 HTTP 接口，保持每台设备的真实身份和请求顺序。
 
 | 设备侧协议 | 可以怎样映射注册和心跳 | 需要特别处理 |
 | --- | --- | --- |
 | gRPC | 两个一元 RPC 分别转发到 `/access/register` 和 `/access/heartbeat`，用 metadata 传会话 | 将截止时间与取消传给上游，保留业务 `code`、`reason` 和 `retryable`，授权拒绝不能统一转成网络不可用 |
 | JSON-RPC 2.0 | 例如把 `license.register` 和 `license.heartbeat` 两个方法的 `params` 映射为各自的 JSON 请求体 | 使用请求 ID 配对，拒绝无响应的通知模式。收到对应成功响应后才允许使用，避免把上一轮响应误当作新确认 |
-| MQTT 请求与响应 | 网关从按设备隔离的请求主题读取心跳，调用 HTTP 心跳接口，将结果发往同一身份对应的响应主题 | 配置双向主题 ACL，禁止保留消息，按请求 ID 和有效窗口丢弃重放或迟到的确认。长期 Key 由可信网关保管，不在普通消息中传递 |
 
 网关仅在上游确认后向对应设备返回可用状态。设备离线后应停止代发心跳。验收时先让两台设备争用一个席位，再从管理台强制下线，确认旧会话无法自动恢复。最后模拟断网并检查迟到响应不会重新启用授权。

@@ -82,6 +82,10 @@ func main() {
 	}
 	appCtx, appCancel := context.WithCancel(context.Background())
 	defer appCancel()
+	mqttDone, err := access.StartMQTTAccess(appCtx, cfg.MQTTAccess)
+	if err != nil {
+		panic(err)
+	}
 	service.NewProductService().StartScheduledReleaseWorker(appCtx, time.Minute)
 
 	// construct swagger URL based on config.SwaggerURL
@@ -148,6 +152,12 @@ func main() {
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
 		fmt.Printf("Server forced to shutdown: %v\n", err)
+	}
+
+	select {
+	case <-mqttDone:
+	case <-ctx.Done():
+		fmt.Println("MQTT access shutdown timed out")
 	}
 
 	fmt.Println("Server exiting")

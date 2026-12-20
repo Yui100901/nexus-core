@@ -41,6 +41,8 @@ NEXUS_MQTT_INTEGRATION=1 NEXUS_MQTT_BROKER_VERSION=2.0.18 \
   go test -mod=readonly -v -count=1 -timeout=60s -run '^TestMQTTBrokerEndToEnd$' ./api
 ```
 
+`TestMQTTBrokerEndToEnd/Access` 关闭远控，用两台设备验证订阅接入、重复消息、主题隔离、会话跨 MQTT、WebSocket、HTTP 轮换、共享队列、抢占席位、断线重连、强制下线、到期续费和封禁。父测试继续验证远控下发与回执。仅联调订阅时可运行[本机 MQTT 接入示例](mqtt-access.md)。
+
 ## 协议和接口文档检查
 
 以下命令从仓库根目录运行。Swagger 检查对照实际路由、参数与认证要求，并比对编译进服务的规范和仓库里的 JSON。示例节点共用的参数检查覆盖错误节点、服务、指令 ID、取值范围、额外字段和超大输入。
