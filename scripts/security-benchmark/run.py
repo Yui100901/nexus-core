@@ -109,10 +109,19 @@ def security_env():
     return {"NEXUS_TRANSPORT": "proxy"}
 
 
+def trial_settings(a, label):
+    if label == "before":
+        wire = "legacy" if a.legacy_before else ("v2" if a.baseline_v2 else "v1")
+    else:
+        wire = "v1" if a.candidate_v1 else "v2"
+    timing = a.timing_both or (a.timing and label == "after")
+    return wire, timing
+
+
 def trial(a, root, pair, label, apps, passwords, server_pass):
     print(f"pair {pair} {label}", flush=True)
-    secure = label == "after" or not a.legacy_before
-    compact = label == "after" and not a.candidate_v1
+    wire, timing = trial_settings(a, label)
+    secure, compact = wire != "legacy", wire == "v2"
     runner = apps["baseline_runner" if label == "before" else "runner"]
     with tempfile.TemporaryDirectory(prefix="nexus-ephemeral-", dir=a.work_root) as d, contextlib.ExitStack() as stack:
         work = Path(d).resolve()
@@ -139,7 +148,7 @@ def trial(a, root, pair, label, apps, passwords, server_pass):
                           NEXUS_ACCESS_QUEUE_SIZE="1024", NEXUS_ACCESS_QUEUE_TIMEOUT_MS="8000")
         if secure:
             server_env.update(security_env())
-        if a.timing and label == "after":
+        if timing:
             server_env["NEXUS_ACCESS_TIMING"] = "1"
         svc = launch(stack, work, "service", [apps[label]], server_env, a.server_cpu, 3)
         ready(svc, lambda: "MQTT access subscribed" in (work / "service.log").read_text(), "service")
@@ -161,8 +170,8 @@ def trial(a, root, pair, label, apps, passwords, server_pass):
                     for i, p in enumerate(phases))
         valid &= db["activated"] == db["bound"] == a.devices
         valid &= db["added_hours"] == db["renewals"] == a.devices // 20 * a.mixed
-        record = {"pair": pair, "label": label, "valid": valid, "phases": phases, "database": db}
-        if a.timing and label == "after":
+        record = {"pair": pair, "label": label, "wire": wire, "valid": valid, "phases": phases, "database": db}
+        if timing:
             allowed = {"requests", "admitted", "opened", "processed", "queue_us", "open_us",
                        "business_us", "seal_us", "db_wait_count", "db_wait_us"}
             record["timing"] = []
@@ -179,12 +188,15 @@ def trial(a, root, pair, label, apps, passwords, server_pass):
         return record
 
 
-def main():
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--before", type=Path, required=True, help="baseline checkout with its own secure SDK and load driver")
     p.add_argument("--legacy-before", action="store_true", help="explicitly select the pre-security baseline for historical replay")
     p.add_argument("--candidate-v1", action="store_true", help="keep v1 on both sides of a strict comparison")
-    p.add_argument("--timing", action="store_true", help="collect numeric timing windows on the candidate in a separate diagnostic run")
+    p.add_argument("--baseline-v2", action="store_true", help="use strict v2 on both checkouts (requires v2 drivers)")
+    timing = p.add_mutually_exclusive_group()
+    timing.add_argument("--timing", action="store_true", help="collect numeric timing windows on the candidate only")
+    timing.add_argument("--timing-both", action="store_true", help="collect numeric timing windows on both versions")
     p.add_argument("--after", type=Path, required=True, help="final Go source directory with secureaccess")
     p.add_argument("--work-root", type=Path, required=True, help="directory for disposable SQLite files")
     p.add_argument("--output", type=Path, required=True, help="new JSON file")
@@ -197,13 +209,28 @@ def main():
     p.add_argument("--driver-cpu", default="3-5")
     p.add_argument("--proxy-cpu", default="6-7")
     p.add_argument("--broker-cpu", default="8")
-    a = p.parse_args()
+    a = p.parse_args(argv)
+    if a.baseline_v2 and (a.legacy_before or a.candidate_v1):
+        p.error("--baseline-v2 cannot be combined with --legacy-before or --candidate-v1")
+    if a.timing_both and a.legacy_before:
+        p.error("--timing-both requires two secure versions")
+    if a.baseline_v2:
+        # Older drivers silently ignore the Compact field in setup.json.
+        for repo in (a.before, a.after):
+            source = repo / "scripts/security-benchmark/secure.go"
+            if not source.is_file() or "secureaccess.SealCompactRequest" not in source.read_text():
+                p.error(f"--baseline-v2 requires a compact-capable driver in {repo}")
     if a.devices % 60 or a.devices < 60 or min(a.workers, a.pairs, a.steady, a.mixed) < 1:
         p.error("use a multiple of 60 devices and positive worker/round counts")
     if not a.work_root.is_dir():
         p.error("work-root must be an existing directory on the filesystem under test")
     if a.output.exists():
         p.error("output already exists")
+    return a
+
+
+def main():
+    a = parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="nexus-build-") as d:
         root = Path(d).resolve()

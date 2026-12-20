@@ -59,51 +59,61 @@ func sqliteContention(db *gorm.DB, err error) bool {
 }
 
 func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error {
-	// 在事务外读取，避免 SQLite 延迟事务从共享读锁升级至写锁。
-	row, err := licenseRepo.GetByID(ctx, db, cmd.ID)
-	if err != nil {
-		return WrapInternal("get license failed", err)
+	// Read both sides of an idempotent renewal in one snapshot, outside
+	// the write transaction. Release the connection before waiting for the
+	// license lock. A concurrent change still invalidates the CAS below.
+	var row struct {
+		model.License
+		PreviousHours *int
 	}
-	if row == nil {
+	const fields = `license.id, license.lifecycle_version, license.status, license.validity_hours, license.expired_at`
+	query := db.Model(&model.License{}).Where("license.id = ?", cmd.ID)
+	if cmd.OperationID == "" {
+		query = query.Select(fields)
+	} else {
+		query = query.Select(fields+", r.extra_hours AS previous_hours").
+			Joins(`LEFT JOIN license_renewal AS r ON r.license_id = license.id AND r.operation_id = ?`, cmd.OperationID)
+	}
+	result := query.Find(&row)
+	if result.Error != nil {
+		return WrapInternal("get license failed", result.Error)
+	}
+	if result.RowsAffected == 0 {
 		return ErrNotFound("license not found")
 	}
 	if row.Status == int(entity.StatusRevoked) {
 		return ErrForbidden("revoked license must be restored before renew")
 	}
-	if cmd.OperationID != "" {
-		var previous model.LicenseRenewal
-		result := db.Where("license_id = ? AND operation_id = ?", cmd.ID, cmd.OperationID).Limit(1).Find(&previous)
-		if result.Error != nil {
-			return WrapInternal("get renewal operation failed", result.Error)
+	if row.PreviousHours != nil {
+		if *row.PreviousHours != cmd.ExtraHours {
+			return ErrConflict("operation_id already used with different extra_hours")
 		}
-		if result.RowsAffected > 0 {
-			if previous.ExtraHours != cmd.ExtraHours {
-				return ErrConflict("operation_id already used with different extra_hours")
-			}
-			return nil
-		}
+		return nil
 	}
 
-	// Read the optimistic snapshot before locking. Like revocation, only the
-	// committing write and its change to the monitor must exclude heartbeats.
 	unlock, err := lockLicense(ctx, cmd.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	now := time.Now()
-	license := ToEntityLicense(row)
+	license := ToEntityLicense(&row.License)
 	wasExpired := row.ExpiredAt != nil && !row.ExpiredAt.After(now)
 	license.Renew(now, cmd.ExtraHours)
+	changes := map[string]any{
+		"validity_hours":    license.ValidityHours,
+		"expired_at":        license.ExpiredAt,
+		"lifecycle_version": gorm.Expr("lifecycle_version + 1"),
+	}
+	// Avoid rewriting SQLite's status index for a normal extension.
+	// Always include the original status in the update predicate.
+	if int(license.Status) != row.Status {
+		changes["status"] = int(license.Status)
+	}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).
 			Where("id = ? AND lifecycle_version = ? AND status = ?", row.ID, row.LifecycleVersion, row.Status).
-			Updates(map[string]any{
-				"validity_hours":    license.ValidityHours,
-				"expired_at":        license.ExpiredAt,
-				"status":            int(license.Status),
-				"lifecycle_version": gorm.Expr("lifecycle_version + 1"),
-			})
+			Updates(changes)
 		if result.Error != nil {
 			return WrapInternal("renew license failed", result.Error)
 		}

@@ -158,11 +158,22 @@ func enrollDevice(ctx context.Context, tx *gorm.DB, r *RegisterResult, wasForced
 	if p == nil {
 		return nil
 	}
-	req := p.opened.Request
 	var b model.NodeLicenseBinding
 	if err := tx.Where("node_id=? AND license_id=? AND status=?", r.NodeID, r.LicenseID, entity.BindingStatusBound).Take(&b).Error; err != nil {
 		return WrapInternal("load device binding", err)
 	}
+	if err := p.prepareDevice(r, &b, wasForced); err != nil {
+		return err
+	}
+	fields := map[string]any{"device_public": b.DevicePublic, "device_serial": b.DeviceSerial, "recovery_hash": "", "recovery_until": 0}
+	if err := tx.Model(&b).UpdateColumns(fields).Error; err != nil {
+		return WrapInternal("bind device key", err)
+	}
+	return nil
+}
+
+func (p *deviceProof) prepareDevice(r *RegisterResult, b *model.NodeLicenseBinding, wasForced bool) error {
+	req := p.opened.Request
 	if req.Grant != "" {
 		if b.RecoveryUntil <= time.Now().Unix() || !hmac.Equal([]byte(b.RecoveryHash), []byte(sessionDigest(req.Grant))) {
 			return invalidDevice()
@@ -171,7 +182,7 @@ func enrollDevice(ctx context.Context, tx *gorm.DB, r *RegisterResult, wasForced
 		if wasForced || b.LicenseForcedOffline || b.RecoveryHash != "" || (b.DevicePublic != "" && (b.DevicePublic != p.opened.DevicePublic || b.DeviceSerial == "")) {
 			return accessDenied(ErrorKindForbidden, "device_reauthorization_required", "administrator approval required")
 		}
-		if req.Certificate != "" && !p.matches(&b) {
+		if req.Certificate != "" && !p.matches(b) {
 			return invalidDevice()
 		}
 	}
@@ -181,10 +192,7 @@ func enrollDevice(ctx context.Context, tx *gorm.DB, r *RegisterResult, wasForced
 	if err != nil {
 		return WrapInternal("sign device certificate", err)
 	}
-	fields := map[string]any{"device_public": cert.DevicePublic, "device_serial": cert.Serial, "recovery_hash": "", "recovery_until": 0}
-	if err := tx.Model(&b).UpdateColumns(fields).Error; err != nil {
-		return WrapInternal("bind device key", err)
-	}
+	b.DevicePublic, b.DeviceSerial = cert.DevicePublic, cert.Serial
 	r.DeviceCertificate = signed
 	return nil
 }

@@ -55,7 +55,21 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 	}
 	var result *RegisterResult
 	if err := enrollmentTransaction(ctx, licenseID, deviceCode, func(tx *gorm.DB) error {
-		if err := requireAccessPolicy(ctx, tx, productID); err != nil {
+		// Read the live application and only the requested and minimum
+		// versions under the enrollment lock, regardless of release history.
+		lookup, err := lookupHeartbeat(ctx, tx, productID, versionCode, "")
+		if err != nil {
+			return WrapInternal("get product failed", err)
+		}
+		// A deleted product may still have an application policy. Preserve
+		// its original denial even when the product join found no row.
+		if lookup.product == nil {
+			lookup.app, err = application(tx, productID)
+			if err != nil {
+				return err
+			}
+		}
+		if err := checkAccessPolicy(ctx, lookup.app); err != nil {
 			return err
 		}
 		//验证许可证产品支持
@@ -71,10 +85,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 		}
 
 		//验证产品版本支持
-		product, err := GetProductEntityByID(ctx, tx, productID)
-		if err != nil {
-			return WrapInternal("get product failed", err)
-		}
+		product := lookup.product
 		if product == nil {
 			return accessDenied(ErrorKindBadRequest, "product_invalid", "invalid product")
 		}
@@ -102,35 +113,53 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 			return accessDenied(ErrorKindConflict, "license_revoked", "license not available")
 		}
 
-		// 检查当前绑定数量是否超过 MaxNodes
-		// 检查 Node 是否存在
-		node, err := GetNodeEntityByCode(ctx, tx, deviceCode)
+		prior, err := enrollmentNode(tx, deviceCode)
 		if err != nil {
-			return WrapInternal("get node failed", err)
+			return err
 		}
-		wasForced := node != nil && node.Status == entity.NodeStatusForcedOffline
-		if node == nil {
+		fresh := prior.ID == 0 || prior.DeletedAt.Valid
+		node := ToEntityNode(&prior)
+		wasForced := !fresh && node.Status == entity.NodeStatusForcedOffline
+		if fresh {
 			newNode := &model.Node{DeviceCode: deviceCode, Status: entity.NodeStatusNormal}
-			if err := createFreshNode(ctx, tx, newNode); err != nil {
+			if err := insertFreshNode(ctx, tx, newNode, prior); err != nil {
 				return err
 			}
 			node = ToEntityNode(newNode)
-		} else if node.Status == entity.NodeStatusForcedOffline {
+		} else if wasForced {
 			if err := restoreNodeOnline(ctx, tx, node.ID, nil, "register_restore_online"); err != nil {
 				return err
 			}
-			node.Status = entity.NodeStatusNormal
 		} else if !node.IsValid() {
 			return invalidAccessNode(node.Status)
 		}
 
-		bound, err := bindNodeToLicense(ctx, tx, node.ID, license, productID)
-		if err != nil {
-			return err
+		result = &RegisterResult{
+			NodeID:            node.ID,
+			LicenseID:         license.ID,
+			ProductID:         productID,
+			LicenseKeyHint:    licenseKeyHint(license.LicenseKey),
+			LicenseStatus:     int(license.Status),
+			FeatureMask:       license.FeatureMask,
+			ExpiredAt:         license.ExpiredAt,
+			MaxNodes:          license.MaxNodes,
+			MaxConcurrent:     license.MaxConcurrent,
+			HeartbeatInterval: int(heartbeatInterval / time.Second),
 		}
+		if fresh {
+			if err := bindNewRegistration(ctx, tx, license, result, cmd.RequestSession); err != nil {
+				return err
+			}
+		} else {
+			result.BindingEstablished, err = bindNodeToLicense(ctx, tx, node.ID, license, productID)
+			if err != nil {
+				return err
+			}
+		}
+		result.CurrentNodeCount = license.CurrentNodeCount
 
 		if toActivate {
-			result := tx.Model(&model.License{}).
+			activation := tx.Model(&model.License{}).
 				Where("id = ? AND lifecycle_version = ? AND status = ?", license.ID, license.LifecycleVersion, entity.StatusInactive).
 				Updates(map[string]interface{}{
 					"activated_at":      license.ActivatedAt,
@@ -138,36 +167,24 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 					"status":            int(license.Status),
 					"lifecycle_version": gorm.Expr("lifecycle_version + 1"),
 				})
-			if result.Error != nil {
-				return WrapInternal("update license activation failed", result.Error)
+			if activation.Error != nil {
+				return WrapInternal("update license activation failed", activation.Error)
 			}
-			if result.RowsAffected != 1 {
+			if activation.RowsAffected != 1 {
 				return accessDenied(ErrorKindConflict, "registration_changed", "license changed during activation, retry registration")
 			}
 			license.LifecycleVersion++
 		}
 
-		result = &RegisterResult{
-			NodeID:             node.ID,
-			LicenseID:          license.ID,
-			ProductID:          productID,
-			LicenseKeyHint:     licenseKeyHint(license.LicenseKey),
-			LicenseStatus:      int(license.Status),
-			FeatureMask:        license.FeatureMask,
-			EntitlementVersion: license.LifecycleVersion + 1,
-			ExpiredAt:          license.ExpiredAt,
-			MaxNodes:           license.MaxNodes,
-			CurrentNodeCount:   license.CurrentNodeCount,
-			MaxConcurrent:      license.MaxConcurrent,
-			HeartbeatInterval:  int(heartbeatInterval / time.Second),
-			BindingEstablished: bound,
-		}
-		if err := enrollDevice(ctx, tx, result, wasForced); err != nil {
-			return err
-		}
-		if cmd.RequestSession {
-			if err := issueAccessSession(tx, result, cmd.PreviousSession); err != nil {
+		result.EntitlementVersion = license.LifecycleVersion + 1
+		if !fresh {
+			if err := enrollDevice(ctx, tx, result, wasForced); err != nil {
 				return err
+			}
+			if cmd.RequestSession {
+				if err := issueAccessSession(tx, result, cmd.PreviousSession); err != nil {
+					return err
+				}
 			}
 		}
 		if ControlEnabled() {
@@ -179,10 +196,12 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 		}
 		// Only a successful access registration clears this binding's gate.
 		// A manual bind or another device's registration cannot restart it.
-		if err := tx.Model(&model.NodeLicenseBinding{}).
-			Where("node_id = ? AND license_id = ? AND status = ? AND license_forced_offline = ?", node.ID, license.ID, entity.BindingStatusBound, true).
-			UpdateColumn("license_forced_offline", false).Error; err != nil {
-			return WrapInternal("resume license binding failed", err)
+		if !fresh {
+			if err := tx.Model(&model.NodeLicenseBinding{}).
+				Where("node_id = ? AND license_id = ? AND status = ? AND license_forced_offline = ?", node.ID, license.ID, entity.BindingStatusBound, true).
+				UpdateColumn("license_forced_offline", false).Error; err != nil {
+				return WrapInternal("resume license binding failed", err)
+			}
 		}
 		return recordAuditLog(ctx, tx, "node", node.ID, "register", map[string]interface{}{
 			"session_issued": cmd.RequestSession,
