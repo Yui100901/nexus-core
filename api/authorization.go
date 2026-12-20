@@ -20,7 +20,7 @@ func authorizeRequests() gin.HandlerFunc {
 		route := c.Request.Method + " " + path
 		c.Header("Cache-Control", "no-store")
 		switch route {
-		case "GET /health", "POST /access/register", "POST /access/heartbeat", "GET /access/ws":
+		case "GET /health", "POST /access/register", "POST /access/heartbeat", "GET /access/ws", "POST /access/secure":
 			c.Request = c.Request.WithContext(service.WithAuditOperator(c.Request.Context(), "client"))
 			c.Next()
 			return

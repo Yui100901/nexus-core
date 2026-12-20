@@ -146,13 +146,13 @@ func (s *LicenseService) ForceOfflineLicense(ctx context.Context, licenseID uint
 		// Fence heartbeats already past preflight in another instance, even
 		// when a registration clears the flag again before they commit.
 		result := tx.Model(&model.NodeLicenseBinding{}).
-			Where("license_id = ? AND status = ? AND license_forced_offline = ?", licenseID, entity.BindingStatusBound, false).
+			Where("license_id = ? AND status = ? AND (license_forced_offline = ? OR recovery_until > 0)", licenseID, entity.BindingStatusBound, false).
 			UpdateColumns(map[string]any{
-				"license_forced_offline": true,
-				"session_token_hash":     "",
-				"session_expires_ns":     0,
-				"seat_until_ns":          0,
-				"seat_epoch":             gorm.Expr("seat_epoch + 1"),
+				"license_forced_offline": true, "device_serial": "", "recovery_hash": "", "recovery_until": 0,
+				"session_token_hash": "",
+				"session_expires_ns": 0,
+				"seat_until_ns":      0,
+				"seat_epoch":         gorm.Expr("seat_epoch + 1"),
 			})
 		if result.Error != nil {
 			return WrapInternal("force license offline failed", result.Error)

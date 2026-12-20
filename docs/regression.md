@@ -64,3 +64,13 @@ go build -mod=readonly ./examples/...
 ```
 
 脚本可选参数 `-MqttBrokerUrl` 用于配置启动检查。真实收发仍须运行上文的 Broker 测试。
+
+## 加密接入回归
+
+```bash
+go test -mod=readonly -race -count=1 ./secureaccess ./examples/secure-access
+go test -mod=readonly -race -count=1 -run '^TestSecure' ./api
+NEXUS_SEAT_MODE=database go test -mod=readonly -count=1 -run '^TestSecure' ./api
+```
+
+另按 [Mosquitto 集成](mqtt-integration.md)运行完整的 `TestMQTTBrokerEndToEnd`。其中 `Secure` 子测试验证真实 Broker 上的注册和心跳密文。管理台切换产品前先按[作者指南](author-security.md)准备独立授权，验证强制下线、设备恢复及轮换。切勿使用生产密钥做回归。

@@ -15,6 +15,156 @@ const docTemplate = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/access/secure": {
+            "post": {
+                "description": "No bearer header. See docs/secure-wire.md. A successful envelope still requires authenticated decryption and checking the inner code.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "access"
+                ],
+                "summary": "Signed and encrypted register, activate, resume or heartbeat",
+                "parameters": [
+                    {
+                        "description": "Signed and encrypted device request",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/secureaccess.Envelope"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/secureaccess.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                },
+                "security": []
+            }
+        },
+        "/licenses/{id}/device-grants": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "licenses"
+                ],
+                "summary": "Revoke one bound device and issue a single-use recovery grant",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "License ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Device and explicit confirmation",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.grantInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/products/{id}/access-security": {
+            "get": {
+                "tags": [
+                    "products"
+                ],
+                "summary": "Read the public application profile",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Product ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "products"
+                ],
+                "summary": "Enable secure application access or rotate its keys and revoke current sessions",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Product ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Action and explicit confirmation",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.policyInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.CommonResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/access/heartbeat": {
             "post": {
                 "description": "成功心跳返回同一授权的 feature_mask、entitlement_version 和 expired_at。空字符串清空权益，同一绑定只应用较新版本。",
@@ -3577,6 +3727,57 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "api.grantInput": {
+            "type": "object",
+            "required": [
+                "confirm",
+                "device_code"
+            ],
+            "properties": {
+                "confirm": {
+                    "type": "boolean"
+                },
+                "device_code": {
+                    "type": "string"
+                }
+            }
+        },
+        "api.policyInput": {
+            "type": "object",
+            "required": [
+                "action",
+                "confirm"
+            ],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "enable",
+                        "rotate"
+                    ]
+                },
+                "confirm": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "secureaccess.Envelope": {
+            "type": "object",
+            "properties": {
+                "app_key": {
+                    "type": "string"
+                },
+                "op": {
+                    "type": "string"
+                },
+                "request_id": {
+                    "type": "string"
+                },
+                "sealed": {
+                    "type": "string"
+                }
+            }
+        },
         "api.CommonResponse": {
             "type": "object",
             "properties": {

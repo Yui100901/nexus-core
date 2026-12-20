@@ -1,5 +1,7 @@
 # 管理与节点认证
 
+> 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
+
 ## 选择凭据
 
 | 凭据 | 如何取得 | 发送位置 |

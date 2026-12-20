@@ -58,7 +58,7 @@ func TestRegisterDefaultRoutes(t *testing.T) {
 	for _, route := range router.Routes() {
 		key := route.Method + " " + route.Path
 		switch key {
-		case "GET /health", "POST /access/register", "POST /access/heartbeat", "GET /access/ws":
+		case "GET /health", "POST /access/register", "POST /access/heartbeat", "GET /access/ws", "POST /access/secure":
 			continue
 		}
 		parts := strings.Split(route.Path, "/")

@@ -1,5 +1,7 @@
 # 订阅客户端心跳与恢复
 
+> 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
+
 首次成功注册激活授权、建立绑定，首次心跳成功后才能启用订阅功能。可使用 HTTPS、[原生 WebSocket](native-access.md) 或 [MQTT](mqtt-access.md)，按产品、设备和授权分别维护一条串行心跳流。[请求和响应样例](access-sessions.md)展示了注册、心跳和会话轮换。可用[本地脚本](api-examples.md)验证一次正常接入和提前续费。
 
 ## 接入顺序

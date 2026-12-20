@@ -16,6 +16,7 @@ import {
 } from 'lucide-vue-next';
 import { api } from '../api/client';
 import type { ProductData, ProductStatus, ProductVersionData, ReleasePlan } from '../api/types';
+import AccessSecurityDialog from '../components/AccessSecurityDialog.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import { errorMessage, notifyError, notifySuccess } from '../composables/useToast';
@@ -32,6 +33,7 @@ const loading = ref(false);
 const error = ref('');
 const products = ref<ProductData[]>([]);
 const expandedProductId = ref<number | null>(null);
+const secureProduct = ref<ProductData | null>(null);
 const productDialogOpen = ref(false);
 const editingProduct = ref<ProductData | null>(null);
 const savingProduct = ref(false);
@@ -289,7 +291,7 @@ onMounted(loadProducts);
     <div class="page-head">
       <div>
         <h1>产品管理</h1>
-        <p>管理产品基础信息、版本发布和最低支持版本。</p>
+        <p>管理产品、接入密钥、版本发布和最低支持版本。</p>
       </div>
       <button class="primary-button" type="button" @click="openProductDialog()">
         <Plus :size="16" />
@@ -348,6 +350,7 @@ onMounted(loadProducts);
               <td>
                 <div class="button-row wrap">
                   <button class="secondary-button" type="button" @click="openProductDialog(product)"><Edit3 :size="15" /> 编辑</button>
+                  <button class="secondary-button" type="button" @click="secureProduct = product"><ShieldCheck :size="15" /> 接入密钥</button>
                   <button class="primary-button" type="button" @click="openCreateVersion(product)"><UploadCloud :size="15" /> 新增版本</button>
                   <button class="danger-button" type="button" @click="confirmDeleteProduct(product)"><Trash2 :size="15" /> 删除</button>
                 </div>
@@ -475,6 +478,13 @@ onMounted(loadProducts);
       </form>
     </div>
 
+    <AccessSecurityDialog
+      v-if="secureProduct"
+      :key="secureProduct.id"
+      :product-id="secureProduct.id"
+      :product-name="secureProduct.name"
+      @close="secureProduct = null"
+    />
     <ConfirmDialog
       :open="confirmDialog.open"
       :title="confirmDialog.title"

@@ -1,5 +1,7 @@
 # 从空库到第一台在线设备
 
+> 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
+
 本例使用 Bash、Go 1.24.1 以上、curl 和可选的 jq。管理台另需 Node.js 24 和 npm。先在仓库根目录运行命令，选择未被占用的 8080 端口。测试服务默认只监听 127.0.0.1。
 
 ## 1. 建立独立工作目录

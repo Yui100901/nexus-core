@@ -130,13 +130,22 @@ func refreshAccessSession(tx *gorm.DB, binding *model.NodeLicenseBinding, token 
 // Invalidate in the management transaction. In shared mode even a legacy
 // key-only binding with no session or previous beat may have a pending write.
 func invalidateBindingAccess(query *gorm.DB) error {
-	fields := map[string]any{"session_token_hash": "", "session_expires_ns": 0}
+	return clearBindingSession(query, true)
+}
+
+// Expiry ends a session and its seat. Unlike an explicit revocation, it does
+// not invalidate the device identity or require a new administrator grant.
+func clearBindingSession(query *gorm.DB, revokeDevice bool) error {
+	fields := map[string]any{"session_token_hash": "", "session_expires_ns": 0, "recovery_hash": "", "recovery_until": 0}
+	if revokeDevice {
+		fields["device_serial"] = ""
+	}
 	if global.DatabaseSeatsEnabled() {
 		query = query.Where("status = ? OR session_expires_ns > 0", entity.BindingStatusBound)
 		fields["seat_until_ns"] = 0
 		fields["seat_epoch"] = gorm.Expr("seat_epoch + 1")
 	} else {
-		query = query.Where("session_expires_ns > 0")
+		query = query.Where("session_expires_ns > 0 OR recovery_until > 0 OR device_serial <> ''")
 	}
 	if err := query.Model(&model.NodeLicenseBinding{}).UpdateColumns(fields).Error; err != nil {
 		return WrapInternal("invalidate binding access failed", err)

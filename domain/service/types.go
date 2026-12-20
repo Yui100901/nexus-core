@@ -16,6 +16,7 @@ type AccessCommand struct {
 }
 
 type RegisterResult struct {
+	DeviceCertificate  string     `json:"device_certificate,omitempty"`
 	SessionToken       string     `json:"session_token,omitempty"`
 	SessionExpiresAt   *time.Time `json:"session_expires_at,omitempty"`
 	NodeToken          string     `json:"node_token,omitempty"`

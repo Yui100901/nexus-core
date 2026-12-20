@@ -1,5 +1,7 @@
 # 原生设备接入
 
+> 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
+
 设备通过 WebSocket 或 [MQTT](mqtt-access.md) 就能完成注册、首次激活和心跳。两种入口共用下方的消息格式，独立于远控，使用同一份 SQLite 数据、授权事务、接入队列和在线席位。已有 HTTP 客户端可继续使用原接口。切换协议时沿用现有会话即可。
 
 ## 用 WebSocket 接入

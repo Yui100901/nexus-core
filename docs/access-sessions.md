@@ -1,5 +1,7 @@
 # 短期接入会话
 
+> 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
+
 设备可在注册时换取短期凭据，之后通过 HTTPS、[原生 WebSocket](native-access.md) 或 [MQTT](mqtt-access.md) 发送心跳。该功能无需开启远控。每个设备与 License 的有效绑定最多保留一个会话。设备码用于定位，授权由服务端在每次心跳时重新核验。
 
 ## 首次注册

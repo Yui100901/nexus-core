@@ -1,5 +1,7 @@
 # MQTT 原生订阅接入
 
+> 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
+
 设备只连接 MQTT Broker，就能完成注册、激活和心跳。Nexus Core 使用独立的长连接订阅请求，再将业务结果发回设备专属主题。默认关闭，无需开启远控。管理端仍通过 HTTP 发证、续费和强制下线。
 
 ## 1. 准备 Broker 和两个独立账号

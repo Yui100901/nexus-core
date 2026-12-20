@@ -216,7 +216,8 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context, cmd LicenseCle
 // archiveLicenseRows runs under the license locks inside the caller's audit transaction.
 func archiveLicenseRows(tx *gorm.DB, ids []uint) error {
 	if err := tx.Model(&model.NodeLicenseBinding{}).Where("license_id IN ?", ids).Updates(map[string]any{
-		"control_token_hash": "", "session_token_hash": "", "session_expires_ns": 0,
+		"control_token_hash": "", "device_public": "", "device_serial": "", "recovery_hash": "", "recovery_until": 0,
+		"session_token_hash": "", "session_expires_ns": 0,
 		"seat_until_ns": 0, "seat_epoch": gorm.Expr("seat_epoch + 1"),
 	}).Error; err != nil {
 		return err

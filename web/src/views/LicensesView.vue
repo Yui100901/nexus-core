@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, reactive, ref } from 'vue';
 import { Copy, Edit3, KeyRound, Plus, RefreshCw, Save, Trash2, X } from 'lucide-vue-next';
 import { api, controlEnabled } from '../api/client';
+import AccessSecurityDialog from '../components/AccessSecurityDialog.vue';
 import LicenseServiceScope from '../components/LicenseServiceScope.vue';
 import type { IssuedLicenseData, LicenseData, LicensePatch } from '../api/types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
@@ -14,6 +15,7 @@ const loading = ref(false);
 const error = ref('');
 const licenses = ref<LicenseData[]>([]);
 const selected = ref<LicenseData | null>(null);
+const recoveryLicense = ref<LicenseData | null>(null);
 const scopeLicenseId = ref<number | null>(null);
 const showCreate = ref(false);
 const issuing = ref(false);
@@ -208,7 +210,7 @@ function confirmForceOffline(license: LicenseData) {
   const id = license.id;
   askConfirm(
     '强制下线此 License',
-    `确认让 License #${id} 下的所有设备下线？所有席位会立即释放，旧会话失效。设备需重新注册才能接入。绑定和到期时间保持不变，同一设备上的其他授权不受影响。`,
+    `确认让 License #${id} 下的所有设备下线？所有席位会立即释放，旧会话失效。设备需重新注册才能接入，已启用设备认证的产品还需要恢复码。绑定和到期时间保持不变，同一设备上的其他授权不受影响。`,
     '确认下线',
     () => api.forceOfflineLicense(id),
   );
@@ -335,6 +337,7 @@ onUnmounted(() => {
               <div class="button-row wrap">
                 <button class="secondary-button" type="button" @click="openLicenseDialog(license)"><Edit3 :size="15" /> 编辑</button>
                 <button v-if="controlEnabled" class="secondary-button" type="button" @click="scopeLicenseId = license.id">远控范围</button>
+                <button class="secondary-button" type="button" @click="recoveryLicense = license">设备恢复码</button>
                 <button class="secondary-button" type="button" @click="confirmForceOffline(license)">强制下线</button>
                 <button class="danger-button" type="button" @click="confirmRevokeLicense(license)">吊销</button>
                 <button class="secondary-button" type="button" @click="run(() => api.restoreLicense(license.id), true)">恢复</button>
@@ -401,6 +404,13 @@ onUnmounted(() => {
       </form>
     </div>
 
+    <AccessSecurityDialog
+      v-if="recoveryLicense"
+      :key="recoveryLicense.id"
+      :product-id="recoveryLicense.product_id"
+      :license-id="recoveryLicense.id"
+      @close="recoveryLicense = null"
+    />
     <LicenseServiceScope
       v-if="controlEnabled && scopeLicenseId"
       :key="scopeLicenseId"

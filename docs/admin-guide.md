@@ -1,5 +1,7 @@
 # 管理台操作手册
 
+> 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
+
 先按[快速开始](quickstart.md)启动服务和管理台。首次演练请用独立测试库。「接入调试」直接访问所选服务，注册会激活真实授权，心跳会占用席位。
 
 ## 登录与切换环境

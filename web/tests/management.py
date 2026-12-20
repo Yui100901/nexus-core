@@ -870,6 +870,7 @@ async def check_auth(ctx):
 
 async def check_device_credentials(ctx):
     calls = []
+    strict = False
 
     async def handler(req, url):
         calls.append((req.method, url.path, req.headers.get('authorization')))
@@ -879,6 +880,9 @@ async def check_device_credentials(ctx):
             return {'id': 42, 'receipt_pending': True, 'status': 1}
         if url.path == '/control-commands' and parse_qs(url.query).get('status') == ['6']:
             return [{'id': 43, 'node_id': 11, 'service_identifier': 'retired', 'status': 6}]
+        if url.path == '/products/1/access-security':
+            return {'enabled': strict, 'profile': {'product_id': 1, 'app_key': 'test',
+                    'signing_key': 'verify', 'encryption_key': 'encrypt'}}
         if url.path == '/access/register':
             return {'node_id': 11, 'node_token': 'device-private', 'feature_mask': 'tier.pro'}
         if url.path == '/access/heartbeat':
@@ -925,6 +929,11 @@ async def check_device_credentials(ctx):
         await button(p, '心跳').click()
     await expect(key).to_have_value('')
     await expect(p.get_by_text('当前功能掩码 无')).to_be_visible()
+    strict = True
+    await key.fill('private-key')
+    await button(p, '注册').click()
+    await expect(p.get_by_text('未发送 License Key。', exact=False)).to_be_visible()
+    await expect(key).to_have_value('')
     assert 'device-private' not in await p.evaluate('JSON.stringify([localStorage, sessionStorage])')
     assert [(path, auth) for method, path, auth in calls if method == 'POST'] == [
         ('/node-capabilities', 'Bearer device-private'),
@@ -934,6 +943,150 @@ async def check_device_credentials(ctx):
     ]
     assert all(auth == (None if path == '/health' else 'Bearer test-admin')
                for method, path, auth in calls if method == 'GET')
+    strict = False
+    await key.fill('private-key')
+    await button(p, '注册').click()
+    await expect(button(p, '复制节点令牌')).to_be_visible()
+    await button(p, '退出管理').click()
+    await expect(button(p, '复制节点令牌')).to_have_count(0)
+    await p.goto(UI + '/products')
+    await login(p)
+    await p.get_by_role('link', name='接入调试').click()
+    await key.fill('unsent-key')
+    await button(p, '退出管理').click()
+    await expect(key).to_have_value('')
+
+
+async def check_credential_transport(ctx):
+    sent = []
+    ctx.on('request', lambda req: sent.append((req.url, req.headers.get('authorization'), req.post_data)))
+
+    async def handler(req, url):
+        if url.path == '/health':
+            return {'status': 'ok'}
+        return []
+
+    p = await mock_page(ctx, '/access-lab', handler)
+    await expect(p.get_by_role('alert')).to_contain_text('未登录时无法预查产品接入模式')
+    await p.locator('#apiBase').fill('http://localhost.example.org:8080')
+    await p.get_by_title('保存 API 地址').click()
+    await expect(p.get_by_text('非本机 API 必须使用 HTTPS', exact=False)).to_be_visible()
+    assert not await p.evaluate('localStorage.getItem("nexus-core-api-base")')
+
+    async def restore(base):
+        # Simulate a tab carrying a previously accepted API base and admin session.
+        await p.evaluate("""base => {
+            localStorage.setItem('nexus-core-api-base', base);
+            sessionStorage.setItem('nexus-core-admin-session', JSON.stringify({base, token:'test-admin'}));
+        }""", base)
+        await p.goto(UI + '/nodes')
+        await expect(p.locator('#apiBase')).to_have_value(base)
+
+    for base in ('http://localhost.example.org:8080', 'http://127.0.0.1.example.org:8080',
+                 'http://192.0.2.2:8080', 'http://[::2]:8080'):
+        await restore(base)
+        await expect(p.get_by_role('alert')).to_contain_text('管理台和 API 均须使用 HTTPS')
+        await expect(p.get_by_label('管理员令牌')).to_have_count(0)
+        assert not await p.evaluate('sessionStorage.getItem("nexus-core-admin-session")')
+        await p.get_by_role('link', name='接入调试').click()
+        await expect(p.get_by_label('License Key')).to_have_count(0)
+        assert not [(url, auth) for url, auth, body in sent if url.startswith(base) and (auth or body)]
+
+    for base in ('http://127.0.0.1:8080', 'http://[::1]:8080', 'https://service.example.org:8080'):
+        await restore(base)
+        await expect(button(p, '退出管理')).to_be_visible()
+        assert (base + '/admin/session', 'Bearer test-admin', None) in sent
+
+
+async def check_access_security(ctx):
+    writes = []
+    profile = {'product_id': 11, 'app_key': 'app-a', 'signing_key': 'verify-a', 'encryption_key': 'encrypt-a'}
+    configured = False
+    expired = False
+
+    async def handler(req, url):
+        nonlocal configured
+        if url.path == '/health':
+            return {'status': 'ok'}
+        if req.headers.get('authorization') != 'Bearer test-admin':
+            return 401
+        if url.path == '/products':
+            return [{'id': i, 'name': f'App-{i}', 'status': 1} for i in (11, 22)]
+        if url.path == '/licenses':
+            return [{'id': 33, 'product_id': 11, 'status': 1, 'max_nodes': 1, 'max_concurrent': 1}]
+        if req.method == 'POST':
+            writes.append((url.path, req.post_data_json))
+        if url.path == '/products/22/access-security':
+            # Do not display another product's configuration on an inconsistent reply.
+            return {'enabled': True, 'profile': profile}
+        if url.path == '/products/11/access-security':
+            if req.method == 'POST':
+                if configured:
+                    profile.update(app_key='app-b', signing_key='verify-b', encryption_key='encrypt-b')
+                configured = True
+            if configured:
+                return {'enabled': True, 'profile': {**profile, 'extra': 'omit-from-export'}}
+            return {'enabled': False}
+        if url.path == '/licenses/33/device-grants':
+            return 401 if expired else {'grant': 'test-only-recovery', 'expires_at': '2099-01-01T00:00:00Z'}
+        return {}
+
+    p = await mock_page(ctx, '/products', handler, control=False)
+    await p.clock.install()
+    await p.evaluate("""Object.defineProperty(navigator, 'clipboard', {
+        value: {writeText: async value => { window.copied = value; }}
+    })""")
+    await login(p)
+    dialog = p.get_by_role('dialog')
+    await button(p, '接入密钥').nth(1).click()
+    await expect(dialog.get_by_role('alert')).to_be_visible()
+    await expect(button(dialog, '复制接入配置')).to_have_count(0)
+    await button(dialog, '关闭').click()
+    await button(p, '接入密钥').first.click()
+    await expect(dialog).to_contain_text('App-11')
+    await button(dialog, '启用设备认证').click()
+    await expect(dialog).to_contain_text('无法恢复兼容模式')
+    await button(dialog, '取消').click()
+    assert not writes
+    for label in ('启用设备认证', '轮换应用密钥'):
+        await button(dialog, label).click()
+        await expect(dialog).to_contain_text('旧会话失效')
+        await button(dialog, '确认' + label).click()
+        await button(dialog, '复制接入配置').click()
+        assert await p.evaluate('JSON.parse(window.copied)') == profile
+        assert 'omit-from-export' not in await dialog.locator('textarea').input_value()
+    assert writes == [('/products/11/access-security', {'action': action, 'confirm': True})
+                      for action in ('enable', 'rotate')]
+    await p.keyboard.press('Escape')
+    await p.get_by_role('link', name='License').click()
+    await button(p, '设备恢复码').click()
+    await expect(dialog).to_contain_text('License #33')
+    await expect(button(dialog, '签发恢复码')).to_be_disabled()
+    await dialog.get_by_label('设备码').fill('case-SENSITIVE')
+    await button(dialog, '签发恢复码').click()
+    await expect(dialog).to_contain_text('case-SENSITIVE')
+    await expect(dialog).to_contain_text('旧证书和会话立即失效')
+    await button(dialog, '取消').click()
+    assert len(writes) == 2
+    await button(dialog, '签发恢复码').click()
+    await button(dialog, '确认签发恢复码').click()
+    await expect(dialog.get_by_label('一次性恢复码')).to_have_value('test-only-recovery')
+    await button(dialog, '复制恢复码').click()
+    assert await p.evaluate('window.copied') == 'test-only-recovery'
+    grant = ('/licenses/33/device-grants', {'device_code': 'case-SENSITIVE', 'confirm': True})
+    assert writes[2:] == [grant]
+    assert 'test-only-recovery' not in await p.evaluate('JSON.stringify([localStorage, sessionStorage])')
+    await p.clock.fast_forward(600001)
+    await expect(dialog).to_have_count(0)
+    expired = True
+    await button(p, '设备恢复码').click()
+    await expect(dialog.get_by_label('设备码')).to_have_value('')
+    await dialog.get_by_label('设备码').fill('case-SENSITIVE')
+    await button(dialog, '签发恢复码').click()
+    await button(dialog, '确认签发恢复码').click()
+    await expect(p.get_by_label('管理员令牌')).to_be_visible()
+    await expect(dialog).to_have_count(0)
+    assert writes[2:] == [grant, grant]
 
 
 async def main():
@@ -945,7 +1098,8 @@ async def main():
         for test in (check_environment, check_initial_features, check_license_patch, check_license_renewal,
                      check_renewal_drafts, check_license_archive, check_license_force_offline,
                      check_nodes, check_node_status, check_auth, check_device_credentials,
-                     check_release_plan, check_product_status, check_service_scope):
+                     check_release_plan, check_product_status, check_service_scope, check_access_security,
+                     check_credential_transport):
             ctx = await browser.new_context(offline=True, service_workers='block', timezone_id='Asia/Shanghai',
                                             viewport={'width': 1600, 'height': 1100})
             ctx.set_default_timeout(5000)

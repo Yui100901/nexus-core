@@ -116,6 +116,8 @@ func AutoMigrate(db *gorm.DB) {
 		&model.ProductVersion{},
 		&model.Node{},
 		&model.NodeLicenseBinding{},
+		&model.AccessApplication{},
+		&model.AccessNonce{},
 		&model.CommonFeature{},
 		&model.ControlService{},
 		&model.NodeServiceCapability{},
