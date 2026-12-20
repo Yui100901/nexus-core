@@ -28,7 +28,7 @@ type flowFixture struct {
 	license        *IssuedLicenseData
 }
 
-func newFlowFixture(t *testing.T, maxNodes int, maxConcurrent int, validityHours int) *flowFixture {
+func newFlowFixture(t testing.TB, maxNodes int, maxConcurrent int, validityHours int) *flowFixture {
 	t.Helper()
 
 	ctx := context.Background()

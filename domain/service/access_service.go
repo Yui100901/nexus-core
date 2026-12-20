@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"nexus-core/domain/entity"
@@ -221,6 +220,10 @@ func (s *AccessService) heartbeat(ctx context.Context, deviceCode string, produc
 		return nil, err
 	}
 
+	return heartbeatResult(ctx, binding, sessionToken)
+}
+
+func heartbeatResult(ctx context.Context, binding *confirmedHeartbeat, sessionToken string) (*HeartbeatResult, error) {
 	// A confirmed heartbeat remains successful even if the optional command
 	// summary is temporarily unavailable. Retry the summary on the next beat.
 	pendingControl, err := getPendingControlSummary(ctx, binding.NodeLicenseBinding)
@@ -271,24 +274,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	defer seatLifecycle.RUnlock()
 
 	db := global.DB.WithContext(ctx)
-	product, err := heartbeatProduct(ctx, db, productID, versionCode)
-	if err != nil {
-		return nil, WrapInternal("get product failed", err)
-	}
-	if product == nil {
-		return nil, accessDenied(ErrorKindBadRequest, "product_invalid", "invalid product")
-	}
-	if err := requireEnabledProduct(product.Status); err != nil {
-		return nil, err
-	}
-	if !product.CheckVersionSupportedByCode(versionCode) {
-		return nil, accessDenied(ErrorKindBadRequest, "version_unsupported", "product version not supported")
-	}
-
-	if err := requireAccessPolicy(ctx, db, productID); err != nil {
-		return nil, err
-	}
-	licenseID, err := heartbeatLicenseID(db, productID, licenseKey, sessionToken)
+	licenseID, err := resolveHeartbeat(ctx, db, productID, versionCode, licenseKey, sessionToken)
 	if err != nil {
 		return nil, err
 	}
@@ -298,11 +284,49 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	}
 	defer release()
 
-	license, err := GetLicenseEntityByID(ctx, db, licenseID)
+	binding, err := admitHeartbeat(ctx, db, licenseID, productID, deviceCode, licenseKey, sessionToken, false)
+	if err == nil && !global.DatabaseSeatsEnabled() {
+		binding.publishSeat()
+	}
+	return binding, err
+}
+
+func (b *confirmedHeartbeat) publishSeat() {
+	seat := monitor.NewOnlineNodeKey(b.license.ProductID, b.NodeID, b.license.ID)
+	monitor.GlobalMonitor.HeartBeatUntil(seat.Key(), seatTimeout, b.license.ExpiredAt)
+}
+
+func resolveHeartbeat(ctx context.Context, db *gorm.DB, productID uint, versionCode, licenseKey, sessionToken string) (uint, error) {
+	lookup, err := lookupHeartbeat(ctx, db, productID, versionCode, sessionToken)
+	if err != nil {
+		return 0, WrapInternal("get product failed", err)
+	}
+	product := lookup.product
+	if product == nil {
+		return 0, accessDenied(ErrorKindBadRequest, "product_invalid", "invalid product")
+	}
+	if err := requireEnabledProduct(product.Status); err != nil {
+		return 0, err
+	}
+	if !product.CheckVersionSupportedByCode(versionCode) {
+		return 0, accessDenied(ErrorKindBadRequest, "version_unsupported", "product version not supported")
+	}
+
+	if err := checkAccessPolicy(ctx, lookup.app); err != nil {
+		return 0, err
+	}
+	return heartbeatLicenseID(db, lookup.sessionLicenseID, licenseKey, sessionToken)
+}
+
+// The caller owns the license slot through commit and seat publication.
+// claimedTx means the SQLite replay transaction already protects this write.
+func admitHeartbeat(ctx context.Context, db *gorm.DB, licenseID, productID uint, deviceCode, licenseKey, sessionToken string, claimedTx bool) (*confirmedHeartbeat, error) {
+	snapshot, err := readHeartbeatGrant(db, licenseID, deviceCode)
 	if err != nil {
 		return nil, WrapInternal("get license failed", err)
 	}
-	if license == nil || (sessionToken == "" && license.LicenseKey != licensekey.Storage(db, licenseKey)) {
+	license := hydrateLicenseEntity(&snapshot.License)
+	if license.ID == 0 || (sessionToken == "" && license.LicenseKey != licensekey.Storage(db, licenseKey)) {
 		if sessionToken != "" {
 			return nil, invalidAccessSession()
 		}
@@ -316,11 +340,8 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil, err
 	}
 
-	row, err := nodeRepo.GetByDeviceCode(ctx, db, deviceCode)
-	if err != nil {
-		return nil, WrapInternal("get node failed", err)
-	}
-	if row == nil {
+	row := &snapshot.Node
+	if row.ID == 0 {
 		if sessionToken != "" {
 			return nil, invalidAccessSession()
 		}
@@ -334,16 +355,12 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 		return nil, invalidAccessNode(node.Status)
 	}
 
-	var binding model.NodeLicenseBinding
-	err = db.Where("node_id = ? AND license_id = ?", node.ID, license.ID).First(&binding).Error
-	if sessionToken != "" && (errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && binding.SessionTokenHash != sessionDigest(sessionToken))) {
+	binding := snapshot.Binding
+	if sessionToken != "" && (binding.ID == 0 || binding.SessionTokenHash != sessionDigest(sessionToken)) {
 		return nil, invalidAccessSession()
 	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	if binding.ID == 0 {
 		return nil, accessDenied(ErrorKindNotFound, "binding_missing", "binding not found")
-	}
-	if err != nil {
-		return nil, WrapInternal("check binding failed", err)
 	}
 	if binding.Status != int(entity.BindingStatusBound) {
 		return nil, accessDenied(ErrorKindConflict, "binding_unbound", "binding not bound")
@@ -411,16 +428,13 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	}
 	if shared {
 		err = commitSharedHeartbeat(db, license, &binding, sessionToken, commitHeartbeat)
-	} else if sessionToken != "" {
+	} else if sessionToken != "" && !claimedTx {
 		err = db.Transaction(commitHeartbeat)
 	} else {
 		err = commitHeartbeat(db)
 	}
 	if err != nil {
 		return nil, err
-	}
-	if !shared {
-		monitor.GlobalMonitor.HeartBeatUntil(seat.Key(), seatTimeout, license.ExpiredAt)
 	}
 	return &confirmedHeartbeat{NodeLicenseBinding: &binding, license: license}, nil
 }

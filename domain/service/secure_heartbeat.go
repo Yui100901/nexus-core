@@ -1,0 +1,106 @@
+package service
+
+import (
+	"context"
+	"time"
+
+	"nexus-core/global"
+
+	"gorm.io/gorm"
+)
+
+// SecureHeartbeat consumes the proof exactly once. Shared seats keep their own
+// writer lock and the original independent replay claim.
+func (s *AccessService) SecureHeartbeat(ctx context.Context, device string, product uint, version string) (*HeartbeatResult, error) {
+	p := proofOf(ctx)
+	if p == nil || p.opened.Request.Op != "heartbeat" {
+		return nil, invalidDevice()
+	}
+	token := p.opened.Request.Token
+	if token == "" || global.DatabaseSeatsEnabled() || global.DB.Dialector.Name() != "sqlite" {
+		if err := AcceptProof(ctx, product, device); err != nil {
+			return nil, err
+		}
+		return s.HeartbeatSession(ctx, device, product, version, token)
+	}
+	if err := verifyDeviceProof(ctx, product, device); err != nil {
+		return nil, err
+	}
+	b, err := confirmSignedHeartbeat(ctx, p, device, product, version)
+	if err != nil {
+		return nil, err
+	}
+	return heartbeatResult(ctx, b, token)
+}
+
+func confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, product uint, version string) (*confirmedHeartbeat, error) {
+	// A verified certificate supplies the lock identity only. No database
+	// connection is held while waiting. Re-read the live product, session and
+	// grant in the transaction, and demand the same license under that lock.
+	req := p.opened.Request
+	// Cancellation while waiting for the slot and an SQLite transaction-wide
+	// rollback must consume the ID as well. Retry only the claim, never writes
+	// to the session or the seat. A storage outage still fails closed.
+	consumeOnFailure := func(original error) error {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if err := claimProof(global.DB.WithContext(saveCtx), req); err != nil && ErrorKindOf(err) != ErrorKindConflict {
+			return err
+		}
+		return original
+	}
+	unlock, err := lockLicense(ctx, p.cert.LicenseID)
+	if err != nil {
+		return nil, consumeOnFailure(err)
+	}
+	defer unlock()
+	claimed := false
+	var b *confirmedHeartbeat
+	var denied error
+	// A client disconnect must not roll back the request ID after admission.
+	// Bound the independent commit, and stop business writes on cancellation.
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	defer cancel()
+	err = global.DB.WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
+		if err := claimProof(tx, req); err != nil {
+			return err
+		}
+		claimed = true
+		if denied = ctx.Err(); denied != nil {
+			return nil
+		}
+		id, err := resolveHeartbeat(commitCtx, tx, product, version, "", req.Token)
+		if err != nil {
+			denied = err
+			return nil
+		}
+		if id != p.cert.LicenseID {
+			denied = invalidDevice()
+			return nil
+		}
+		// Persist the replay claim even for rejected requests. A later node
+		// failure must undo the session update without undoing the claim.
+		if err := tx.Exec("SAVEPOINT heartbeat_write").Error; err != nil {
+			return err
+		}
+		b, denied = admitHeartbeat(ctx, tx, id, product, device, "", req.Token, true)
+		if denied == nil {
+			denied = ctx.Err()
+		}
+		if denied != nil {
+			return tx.Exec("ROLLBACK TO heartbeat_write").Error
+		}
+		return nil // COMMIT releases the SQLite savepoint.
+	})
+	if err != nil && claimed {
+		return nil, consumeOnFailure(err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if denied != nil {
+		return nil, denied
+	}
+	b.publishSeat()
+	return b, nil
+}

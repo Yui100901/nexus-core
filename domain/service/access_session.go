@@ -71,26 +71,17 @@ func licenseIDForKey(db *gorm.DB, key string) (uint, error) {
 	return license.ID, nil
 }
 
-func heartbeatLicenseID(db *gorm.DB, productID uint, licenseKey, token string) (uint, error) {
+func heartbeatLicenseID(db *gorm.DB, sessionLicenseID uint, licenseKey, token string) (uint, error) {
 	if token == "" {
 		if licenseKey == "" {
 			return 0, ErrBadRequest("license_key or access session required")
 		}
 		return licenseIDForKey(db, licenseKey)
 	}
-	if licenseKey != "" || !strings.HasPrefix(token, SessionTokenPrefix) {
+	if licenseKey != "" || !strings.HasPrefix(token, SessionTokenPrefix) || sessionLicenseID == 0 {
 		return 0, invalidAccessSession()
 	}
-	var binding model.NodeLicenseBinding
-	err := db.Select("license_id").Where("session_token_hash = ? AND session_expires_ns > ? AND product_id = ? AND status = ?",
-		sessionDigest(token), time.Now().UnixNano(), productID, entity.BindingStatusBound).Take(&binding).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, invalidAccessSession()
-	}
-	if err != nil {
-		return 0, WrapInternal("get access session failed", err)
-	}
-	return binding.LicenseID, nil
+	return sessionLicenseID, nil
 }
 
 // Include the digest and deadline in the UPDATE, even when extending the
