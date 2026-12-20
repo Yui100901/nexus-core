@@ -1,5 +1,7 @@
 # 订阅与设备 API 示例
 
+本页演示 HTTP。设备也可通过[原生 WebSocket](native-access.md)完成注册、激活和心跳。
+
 首次接入可先完成[本地启动](quickstart.md)，再执行下方演练。管理脚本用[管理员 Bearer](auth.md)，设备用自己的 License Key 注册并申请[接入会话](access-sessions.md)。正式客户端只需实现注册与心跳，勿打包管理员令牌。
 
 ## 从发证到确认续期

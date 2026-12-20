@@ -57,6 +57,14 @@ location /api/ {
     proxy_set_header Host $host;
     proxy_set_header Authorization $http_authorization;
 }
+location = /access/ws {
+    proxy_pass http://127.0.0.1:8080/access/ws;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 160s;
+}
 location = /api/node-control/ws {
     proxy_pass http://127.0.0.1:8080/node-control/ws;
     proxy_http_version 1.1;
@@ -66,7 +74,7 @@ location = /api/node-control/ws {
 }
 ```
 
-此示例转发整套管理接口，适用于受限管理入口。设备入口应单独限制为必要的[接入与节点接口](auth.md)。配置请求大小和超时限制，关闭凭据、请求体和敏感响应的日志采集。跨域预检允许多种方法，不提供身份隔离。WebSocket 使用 WSS 并保留 Upgrade 和 Authorization 请求头，按实际空闲时长设置代理超时。
+此示例转发整套管理接口，适用于受限管理入口。设备入口应单独限制为必要的[接入与节点接口](auth.md)。配置请求大小和超时限制，关闭凭据、请求体和敏感响应的日志采集。跨域预检允许多种方法，不提供身份隔离。示例中的设备授权入口为 `wss://实际域名/access/ws`，独立于管理前缀。限制每个来源的并发长连接数，保留原始 Host 与 Upgrade。远控握手还需转发 Authorization。
 
 ## 验证部署
 

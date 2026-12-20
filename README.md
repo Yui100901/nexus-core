@@ -10,7 +10,7 @@
 | --- | --- |
 | 在空库启动服务，运行示例客户端，打开管理台 | [快速开始](docs/quickstart.md) |
 | 发证、续费、换机、调整套餐、封禁或强制下线 | [管理台操作手册](docs/admin-guide.md) |
-| 给自己的程序接入订阅 | [协议与接入选择](docs/protocols.md) · [可运行的 API 示例](docs/api-examples.md) |
+| 给自己的程序接入订阅 | [协议与接入选择](docs/protocols.md) · [HTTP](docs/api-examples.md) · [原生 WebSocket](docs/native-access.md) |
 | 部署服务、升级旧库、验证备份或排查故障 | [部署与维护](docs/operations.md) · [SQLite 配置](docs/sqlite.md) |
 | 验证改动，了解本次覆盖范围 | [回归命令](docs/regression.md) · [测试报告](docs/test-report.md) |
 

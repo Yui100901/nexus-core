@@ -113,6 +113,11 @@ func serviceFailure(err error) CommonResponse {
 // Access failures expose retry policy without parsing human-readable messages.
 // Deny by default: a new business error is terminal until explicitly classified.
 func accessFailure(ctx *gin.Context, err error) {
+	res := accessError(err)
+	ctx.JSON(res.Code, res)
+}
+
+func accessError(err error) CommonResponse {
 	res := serviceFailure(err)
 	var app *service.AppError
 	switch {
@@ -125,7 +130,7 @@ func accessFailure(ctx *gin.Context, err error) {
 	}
 	retry := res.Reason == "service_unavailable" || res.Reason == "seat_limit_reached" || res.Reason == "registration_changed"
 	res.Retryable = &retry
-	ctx.JSON(res.Code, res)
+	return res
 }
 
 func UintParamOrQuery(ctx *gin.Context, name string) (uint, error) {
