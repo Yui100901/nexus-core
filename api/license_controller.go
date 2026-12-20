@@ -364,7 +364,7 @@ func (c *LicenseController) CleanLicenseBindings(ctx *gin.Context) {
 		HandleError(ctx, err)
 		return
 	}
-	Success(ctx, "renew success")
+	Success(ctx, "bindings cleared")
 }
 
 // DeleteLicense 删除单个license
@@ -393,7 +393,7 @@ func (c *LicenseController) DeleteLicense(ctx *gin.Context) {
 		HandleError(ctx, err)
 		return
 	}
-	Success(ctx, "renew success")
+	Success(ctx, "license archived")
 }
 
 // BatchCreateLicenses 批量创建 License

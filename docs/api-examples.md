@@ -76,7 +76,15 @@
 - 成功时通常返回 HTTP 200，业务码为 `code: 200`。例如 `GET /health` 返回 `{"code":200,"message":"ok","data":{"status":"ok"}}`。部分写操作只返回消息或字符串，读取最新状态请再查询详情。
 - 遇到 HTTP 错误时查看响应体。400 常见于字段不合法，401 先检查管理凭据，403 检查权限与业务状态，404 检查资源 ID，409 核对当前状态和配额。注册与心跳要按 [reason 和 retryable](heartbeat-client.md) 决定是否重试。示例的 `curl -f` 会隐藏错误体，本地排查时可移除该选项并用 `-w '\n%{http_code}\n'` 查看状态码，避免打印含 Key 或令牌的成功响应。
 
-清空授权绑定和删除授权的成功响应可能带有历史文本 `renew success`。请分别复查绑定数量和归档记录，勿把这个文本当作续期凭据。
+成功时 HTTP 状态和 `code` 均为 200，`message` 为 `ok`。三个操作的 `data` 如下。
+
+| 请求 | 成功时的 data | 复核方式 |
+| --- | --- | --- |
+| `POST /licenses/{id}/renew` | `renew success` | 按订单号核对续期记录 |
+| `DELETE /licenses/{id}/bindings` | `bindings cleared` | 确认绑定数归零 |
+| `DELETE /licenses/{id}` | `license archived` | 在归档记录中按授权 ID 查询 |
+
+旧版的后两项也会返回 `renew success`。客户端应按操作、状态码和业务结果判断，避免依赖提示文本。
 
 ## 通用查询参数
 
