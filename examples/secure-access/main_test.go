@@ -16,6 +16,11 @@ import (
 )
 
 func TestDeviceLifecycle(t *testing.T) {
+	t.Run("v1", func(t *testing.T) { testDeviceLifecycle(t, false) })
+	t.Run("v2", func(t *testing.T) { testDeviceLifecycle(t, true) })
+}
+
+func testDeviceLifecycle(t *testing.T, compact bool) {
 	t.Setenv("NEXUS_LICENSE_KEY", "test-license-key")
 	t.Setenv("NEXUS_DEVICE_GRANT", "one-use-grant")
 	t.Setenv("NEXUS_TPM_HANDLE", "")
@@ -32,6 +37,7 @@ func TestDeviceLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := client{
+		compact: compact,
 		profile: keys.Profile(3, strings.Repeat("a", 32)),
 		signer:  signer,
 		id:      identity{DeviceCode: "test", ProductID: 3, VersionCode: "1.0.0"},

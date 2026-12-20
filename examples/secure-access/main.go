@@ -52,6 +52,7 @@ type reply struct {
 }
 
 type client struct {
+	compact  bool
 	profile  secureaccess.Profile
 	signer   crypto.Signer
 	id       identity
@@ -74,13 +75,14 @@ func run() error {
 	endpoint := flag.String("url", "http://127.0.0.1:8080/access/secure", "HTTPS, WSS or MQTT endpoint")
 	channel := flag.String("channel", "", "MQTT channel")
 	prefix := flag.String("prefix", "nexus/access/v1", "MQTT topic prefix")
+	compact := flag.Bool("compact", false, "use v2 signed compact messages (requires a v2 server)")
 	flag.Parse()
 	enroll := *op == "activate" || *op == "register"
 	if flag.NArg() != 0 || *dir == "" || *device == "" || *version == "" ||
 		(!enroll && *op != "resume" && *op != "heartbeat") {
 		return errors.New("provide -state, -device, -version and a valid -op")
 	}
-	var c client
+	c := client{compact: *compact}
 	raw, err := os.ReadFile(*profile)
 	if err != nil || json.Unmarshal(raw, &c.profile) != nil || c.profile.ProductID == 0 || c.profile.AppKey == "" {
 		return errors.New("expected -profile to contain the trusted profile object")
@@ -168,7 +170,11 @@ func (c client) send(op string, s state) (reply, error) {
 		req.Grant = os.Getenv("NEXUS_DEVICE_GRANT")
 	}
 	req.Data, _ = json.Marshal(data)
-	body, pending, err := secureaccess.SealRequest(c.profile, c.signer, req)
+	seal := secureaccess.SealRequest
+	if c.compact {
+		seal = secureaccess.SealCompactRequest
+	}
+	body, pending, err := seal(c.profile, c.signer, req)
 	if err != nil {
 		return r, errors.New("could not seal request")
 	}

@@ -55,6 +55,7 @@ go build -mod=readonly -o ./bin/nexus-core .
 | `NEXUS_SEAT_MODE` | `memory` | 同机多个进程共用同一本地 SQLite 文件时，全部使用 `database`，按[切换说明](seats.md)操作 |
 | `NEXUS_ACCESS_CONCURRENCY` | 4 | 同时执行的注册与心跳总数 |
 | `NEXUS_ACCESS_QUEUE_SIZE` | 1024 | 等待中的请求数，0 表示不排队 |
+| `NEXUS_ACCESS_TIMING` | 关闭 | 设为 `1` 时每千次加密请求汇总[排队与处理耗时](access-timing.md)。不记录请求正文、设备标识和凭据 |
 | `NEXUS_ACCESS_QUEUE_TIMEOUT_MS` | 8000 | 排队超时毫秒数，另留业务和网络时间。取值范围见[入口保护](heartbeat-client.md) |
 
 ## 传输安全
