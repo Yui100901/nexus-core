@@ -1,4 +1,6 @@
-# MQTT 接入与隔离验收
+# MQTT 远控与隔离验收
+
+要直接通过 MQTT 注册、激活和心跳，请使用[原生订阅接入](mqtt-access.md)及其独立账号和 ACL。
 
 本页的 MQTT 连接用于下发指令。示例使用 HTTP 注册、心跳、上报能力和回执，设备也可通过[独立 WebSocket](native-access.md)注册和心跳。节点无需向 Broker 发布回执。验证仓库代码可直接跳到[独立集成测试](#独立集成测试)。
 
@@ -104,7 +106,7 @@ nexus_admin "$BASE/control-commands/$COMMAND_ID" |
 
 ## 独立集成测试
 
-`TestMQTTBrokerEndToEnd` 启动本机 Mosquitto、真实 HTTP 服务和两个 Paho 订阅端。它使用正常的服务端 MQTT 发布实现、默认 API 路由和临时 SQLite 数据库。测试独立运行，无需已有的用户、节点、常驻 Broker 或生产配置。
+`TestMQTTBrokerEndToEnd` 的 Access 子测试使用独立 Broker 验证设备注册和心跳。随后远控测试启动本机 Mosquitto、真实 HTTP 服务和两个 Paho 订阅端。它使用正常的服务端 MQTT 发布实现、默认 API 路由和临时 SQLite 数据库。测试独立运行，无需已有的用户、节点、常驻 Broker 或生产配置。
 
 ### 执行方式
 

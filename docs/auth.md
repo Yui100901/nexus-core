@@ -9,7 +9,9 @@
 | 短期接入会话 | 注册时请求 `request_session: true`，读取 `data.session_token` | 心跳或轮换接入会话时的 Bearer 请求头 |
 | 远控节点令牌 | 服务开启远控后，从符合签发条件的注册响应读取 `data.node_token` | 能力上报、远控 WebSocket 握手、指令回执或轮换节点令牌时的 Bearer 请求头 |
 
-[原生 WebSocket 接入](native-access.md)在每条消息中使用顶层 `token` 传原始令牌。HTTP 每次请求最多发送一个 `Authorization: Bearer <令牌>`。首次注册只带请求体，允许同次领取会话和远控凭据。两种令牌都要轮换时分两次注册，分别携带对应的旧令牌和原始 Key。心跳使用会话时省略 Key，同时提交 Key 和会话会收到 HTTP 400。可直接运行[发证与会话首跳示例](api-examples.md)。
+[原生 WebSocket](native-access.md) 和 [MQTT](mqtt-access.md) 在每条消息中使用顶层 `token` 传原始令牌。HTTP 每次请求最多发送一个 `Authorization: Bearer <令牌>`。首次注册只带请求体，允许同次领取会话和远控凭据。两种令牌都要轮换时分两次注册，分别携带对应的旧令牌和原始 Key。心跳使用会话时省略 Key，同时提交 Key 和会话会收到 HTTP 400。可直接运行[发证与会话首跳示例](api-examples.md)。
+
+MQTT 的 Broker 账号只控制连接和主题读写，无法代替授权凭据。每台设备使用独立的请求与响应主题。请把 Broker 纳入可信环境，并按[设备 ACL 示例](mqtt-access.md)限制明文凭据的可见范围。
 
 ## 启用管理接口
 

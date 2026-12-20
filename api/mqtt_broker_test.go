@@ -137,7 +137,7 @@ func (b *mqttBroker) start(t *testing.T) func() {
 	return nil
 }
 
-func subscribeMQTTNode(t *testing.T, broker, user, password, filter string) <-chan paho.Message {
+func subscribeMQTTNode(t *testing.T, broker, user, password, filter string) (paho.Client, <-chan paho.Message) {
 	t.Helper()
 	options := paho.NewClientOptions().AddBroker(broker).SetUsername(user).SetPassword(password).
 		SetClientID(user + "-" + rand.Text()).SetConnectTimeout(2 * time.Second).SetAutoReconnect(false).SetOrderMatters(true)
@@ -157,12 +157,13 @@ func subscribeMQTTNode(t *testing.T, broker, user, password, filter string) <-ch
 	if !tok.WaitTimeout(3*time.Second) || tok.Error() != nil || tok.(*paho.SubscribeToken).Result()[filter] != 1 {
 		t.Fatalf("MQTT SUBACK missing or QoS 1 denied for %s", user)
 	}
-	return inbox
+	return client, inbox
 }
 
-// TestMQTTBrokerEndToEnd exercises the real HTTP routes and the production MQTT publisher.
+// TestMQTTBrokerEndToEnd exercises native device access and remote control with separate brokers.
 func TestMQTTBrokerEndToEnd(t *testing.T) {
 	broker := prepareMosquitto(t)
+	t.Run("Access", testMQTTAccess)
 	stop := broker.start(t)
 	mqtt := broker.publisher()
 	s := newSimpleProductScenario(t, 2, 2)
@@ -219,7 +220,7 @@ func TestMQTTBrokerEndToEnd(t *testing.T) {
 	subscribe := func() {
 		for _, d := range devices {
 			// Request the full test namespace. Each account's ACL must still isolate its messages.
-			d.inbox = subscribeMQTTNode(t, mqtt.BrokerURL, d.user, broker.passwords[d.user], broker.prefix+"/#")
+			_, d.inbox = subscribeMQTTNode(t, mqtt.BrokerURL, d.user, broker.passwords[d.user], broker.prefix+"/#")
 		}
 	}
 	subscribe()

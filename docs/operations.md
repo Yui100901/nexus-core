@@ -29,13 +29,15 @@ go build -mod=readonly -o ./bin/nexus-core .
 | `swagger_url`、`swagger_doc_url` | 前者影响提示和自动打开地址，后者为 UI 加载的规范地址。启用时实际路由仍为 `/swagger/*` |
 | `control` | 派发等待 `dispatch_timeout_seconds` 默认 5，额外重试 `dispatch_max_retries` 默认 0。执行可能已发生，启用重试前让节点按指令 ID 去重 |
 | `control.node_online_ttl_seconds` | 默认 120 秒，供远控判断最近在线时间。修改它不会改变授权席位超时 |
-| `mqtt` | 缺省不连接 Broker。使用前配置发布账号、连接地址和超时，参阅 [MQTT 配置](mqtt-integration.md) |
+| `mqtt_access` | 原生注册、激活和心跳。默认关闭，启用时配置独立的接入账号和主题，见 [Broker 和 ACL](mqtt-access.md) |
+| `mqtt` | 远控发布。缺省不连接 Broker。使用前配置发布账号、连接地址和超时，参阅 [MQTT 配置](mqtt-integration.md) |
 
 以下环境变量对服务进程生效，变更后重启。仅在管理端使用管理员令牌。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `NEXUS_ADMIN_TOKEN` | 空 | 缺失时拒绝管理请求。轮换后管理台需重新登录 |
+| `NEXUS_MQTT_ACCESS_PASSWORD` | 未设置 | 覆盖 `mqtt_access.password`，启用接入时口令不得为空。修改后重启服务 |
 | `NEXUS_CONTROL_ENABLED` | 关闭 | 设为 `true` 后启用节点凭据、服务范围、下发与回执 |
 | `NEXUS_SEAT_MODE` | `memory` | 同机多个进程共用同一本地 SQLite 文件时，全部使用 `database`，按[切换说明](seats.md)操作 |
 | `NEXUS_ACCESS_CONCURRENCY` | 4 | 同时执行的注册与心跳总数 |
@@ -136,5 +138,6 @@ PY
 | 注册成功但仪表盘为 0 | 先发送心跳。检查是否已到期、超过 120 秒无成功心跳，或内存模式服务刚重启 |
 | 换机时遇到 409 | `binding_limit_reached` 需核对旧绑定，`seat_limit_reached` 需核对当前在线席位。见[换机操作](admin-guide.md) |
 | 心跳返回 503 | 区分队列拥堵和授权拒绝。按 `Retry-After` 错峰，检查磁盘、锁等待、慢查询和管理批处理 |
+| MQTT 心跳无响应 | 检查是否出现 `MQTT access subscribed`，再查前缀、Client ID 冲突、通道 ACL、QoS、保留标志和请求 ID，见[接入排错](mqtt-access.md) |
 | 指令无结果 | 核对远控开关、授权范围、绑定、节点凭据、连接所在进程及回执记录，见[控制诊断](control-audit.md) |
 | 续费提交后断网 | 按原订单号和原小时数重试，核对到期时间及 `renew` 审计，详见[续期规则](license-renewal.md) |
