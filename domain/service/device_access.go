@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/hmac"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"sync/atomic"
@@ -44,16 +45,13 @@ func OpenSecure(ctx context.Context, appKey string, raw []byte) (context.Context
 	if _, err := hex.DecodeString(appKey); err != nil {
 		return ctx, nil, invalidDevice()
 	}
-	var app model.AccessApplication
-	db := global.DB.WithContext(ctx)
-	res := db.Where("app_key=?", appKey).Limit(1).Find(&app)
-	if res.Error != nil {
-		return ctx, nil, WrapInternal("read application", res.Error)
-	}
-	if res.RowsAffected == 0 {
+	p, err := readApplication(ctx, global.DB, appKey)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ctx, nil, invalidDevice()
 	}
-	p := applicationProfile(app)
+	if err != nil {
+		return ctx, nil, WrapInternal("read application", err)
+	}
 	keys, err := loadKeys(p)
 	if err != nil {
 		return ctx, nil, WrapInternal("access key unavailable", err)

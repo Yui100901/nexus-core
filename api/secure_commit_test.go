@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -105,4 +106,55 @@ func TestSecureHeartbeatAtomicClaim(t *testing.T) {
 	if expiry() <= before || monitor.GlobalStat.CountByLicense(s.licenseID) != 1 {
 		t.Fatal("fresh heartbeat did not commit")
 	}
+}
+
+// A valid signature, certificate and token are insufficient when they refer
+// to different devices, even if they share a license and have available seats.
+func TestSignedHeartbeatRequiresSameDevice(t *testing.T) {
+	t.Setenv("NEXUS_SEAT_MODE", "memory")
+	s, ctrl := secureScenario(t)
+	p := secureProfile(t, s, "enable")
+	send := secureSocket(t, s)
+	a, b := secureSigner(t), secureSigner(t)
+	first := secureWireCall(t, p, a, secureInput(s, "activate"), send, 200, true)
+	body := sessionBody(s, "other-device")
+	body["license_key"], body["request_session"] = s.licenseKey, true
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := secureWireCall(t, p, b, secureaccess.Request{Op: "activate", Data: data}, send, 200, true)
+	s.nodes["other-device"] = uint(second["node_id"].(float64))
+	before := sessionBinding(t, s, "other-device")
+	own := secureBeat(t, s, p, a, first)
+	swapped := own
+	swapped.Token = second["session_token"].(string)
+	for _, device := range []string{"secure-device", "other-device"} {
+		swapped.Data, err = json.Marshal(sessionBody(s, device))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _, err := secureaccess.SealCompactRequest(p, a, swapped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, reason := range []string{"session_invalid", "request_replayed"} {
+			if device == "other-device" && i == 0 {
+				reason = "device_proof_invalid"
+			}
+			ctx, opened, err := service.OpenSecure(t.Context(), p.AppKey, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = ctrl.runSecure(ctx, opened.Request)
+			var app *service.AppError
+			if !errors.As(err, &app) || app.Reason != reason {
+				t.Fatalf("step %d: expected %s, got %v", i, reason, err)
+			}
+		}
+	}
+	if sessionBinding(t, s, "other-device").SessionExpiresNS != before.SessionExpiresNS || monitor.GlobalStat.CountByLicense(s.licenseID) != 0 {
+		t.Fatal("swapped token renewed a session or took a seat")
+	}
+	secureWireCall(t, p, a, own, send, 200, true)
 }

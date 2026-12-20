@@ -303,7 +303,7 @@ func confirmHeartbeat(ctx context.Context, deviceCode string, productID uint, ve
 	}
 	defer release()
 
-	binding, err := admitHeartbeat(ctx, db, licenseID, productID, deviceCode, licenseKey, sessionToken, false)
+	binding, err := admitHeartbeat(ctx, db, licenseID, productID, deviceCode, licenseKey, sessionToken)
 	if err == nil && !global.DatabaseSeatsEnabled() {
 		binding.publishSeat()
 	}
@@ -320,6 +320,10 @@ func resolveHeartbeat(ctx context.Context, db *gorm.DB, productID uint, versionC
 	if err != nil {
 		return 0, WrapInternal("get product failed", err)
 	}
+	return validateHeartbeatLookup(ctx, db, lookup, versionCode, licenseKey, sessionToken)
+}
+
+func validateHeartbeatLookup(ctx context.Context, db *gorm.DB, lookup heartbeatLookup, versionCode, licenseKey, sessionToken string) (uint, error) {
 	product := lookup.product
 	if product == nil {
 		return 0, accessDenied(ErrorKindBadRequest, "product_invalid", "invalid product")
@@ -338,12 +342,17 @@ func resolveHeartbeat(ctx context.Context, db *gorm.DB, productID uint, versionC
 }
 
 // The caller owns the license slot through commit and seat publication.
-// claimedTx means the SQLite replay transaction already protects this write.
-func admitHeartbeat(ctx context.Context, db *gorm.DB, licenseID, productID uint, deviceCode, licenseKey, sessionToken string, claimedTx bool) (*confirmedHeartbeat, error) {
+func admitHeartbeat(ctx context.Context, db *gorm.DB, licenseID, productID uint, deviceCode, licenseKey, sessionToken string) (*confirmedHeartbeat, error) {
 	snapshot, err := readHeartbeatGrant(db, licenseID, deviceCode)
 	if err != nil {
 		return nil, WrapInternal("get license failed", err)
 	}
+	return admitHeartbeatSnapshot(ctx, db, snapshot, productID, deviceCode, licenseKey, sessionToken, false)
+}
+
+// claimedTx means the SQLite replay transaction already protects this write.
+func admitHeartbeatSnapshot(ctx context.Context, db *gorm.DB, snapshot *heartbeatGrant, productID uint, deviceCode, licenseKey, sessionToken string, claimedTx bool) (*confirmedHeartbeat, error) {
+	var err error
 	license := hydrateLicenseEntity(&snapshot.License)
 	if license.ID == 0 || (sessionToken == "" && license.LicenseKey != licensekey.Storage(db, licenseKey)) {
 		if sessionToken != "" {
@@ -422,12 +431,18 @@ func admitHeartbeat(ctx context.Context, db *gorm.DB, licenseID, productID uint,
 		}
 		// A heartbeat is telemetry, not a change to node management metadata.
 		// Leave the updated_at index and updated_by untouched.
-		result := tx.Model(&model.Node{}).
-			Where("id = ? AND device_code = ? AND status = ?", node.ID, deviceCode, entity.NodeStatusNormal).
-			UpdateColumns(map[string]any{
-				"last_seen_at": now,
-				"online_at":    gorm.Expr("COALESCE(online_at, ?)", now),
-			})
+		var result *gorm.DB
+		if claimedTx {
+			result = tx.Exec(`UPDATE node SET last_seen_at = ?, online_at = COALESCE(online_at, ?)
+        WHERE id = ? AND device_code = ? AND status = ? AND deleted_at IS NULL`, now, now, node.ID, deviceCode, entity.NodeStatusNormal)
+		} else {
+			result = tx.Model(&model.Node{}).
+				Where("id = ? AND device_code = ? AND status = ?", node.ID, deviceCode, entity.NodeStatusNormal).
+				UpdateColumns(map[string]any{
+					"last_seen_at": now,
+					"online_at":    gorm.Expr("COALESCE(online_at, ?)", now),
+				})
+		}
 		if result.Error != nil {
 			return WrapInternal("update node heartbeat failed", result.Error)
 		}

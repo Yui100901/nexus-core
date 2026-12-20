@@ -31,18 +31,24 @@ db_list:
 2. 核对原产品、授权和节点，检查注册、心跳、续费和管理查询。可用 `PRAGMA journal_mode;` 核实文件已切换为 WAL。同步级别和忙等待按连接生效，在另开的 SQLite 客户端读到的是该客户端自己的设置。
 3. WAL 模式会持久保留在库文件中。如需退回 DELETE，先停掉所有访问该文件的进程，备份当前数据。用独占该库的 SQLite 客户端执行 `PRAGMA wal_checkpoint(TRUNCATE);`，确认成功后执行 `PRAGMA journal_mode=DELETE;` 并确认返回 `delete`。继续使用本版本时还需在 `db_path` 显式加入 `?_pragma=journal_mode(DELETE)`，已有查询参数则用 `&` 连接，避免下次启动重新启用 WAL。回退前验证目标版本的数据库兼容性，直接恢复旧快照会丢失备份后产生的业务数据。
 
+## 注册和续期
+
+首次激活需要在事务中写入绑定、设备证书的公钥和序列号、会话摘要与到期时间。新设备合并为一次绑定插入。已有设备仍要核对恢复授权、现有会话、强退和重新登记条件。独立的防重放记录和审计继续保留。
+
+带幂等键的续期用一条查询读取授权状态和该笔操作记录，随后释放连接并等待授权锁。写入时再次校验生命周期版本与状态。并发修改触发重读，提交成功后才调整在线席位。分析续期延迟时应同时比较每秒续期笔数和单笔续期 P95。
+
 ## 加密心跳的写入与查询
 
 使用内存席位的单机 SQLite 实例会先验证设备签名和证书，按证书中的授权 ID 取得本机准入锁，再在同一写事务中记录请求 ID、核对实时会话与授权、刷新期限。签名中的授权 ID 仅用于确定锁，必须与数据库查询到的有效会话及绑定一致。完成提交后才发布在线席位。
 
 - 请求 ID 的唯一约束和有效期清理保留。业务拒绝或写入失败时使用保存点回滚会话修改，保留去重记录。等锁取消或整体回滚时单独尝试补记请求 ID，不重执行业务。持久化不可用时拒绝授权。数据库席位模式保留独立的去重写入与跨进程租约事务。
-- 产品、版本、接入策略和会话定位合并为一次读取。授权、设备和绑定在持有授权锁时读取。SQLite 使用自动迁移创建的 `idx_node_license_binding_session_token_hash` 定位会话，避免大量同产品设备时扫描产品下的全部绑定。升级时保留自动迁移及该索引。
+- 内存席位下，带签名的会话心跳取得授权锁后，用一条查询读取产品、目标版本、最低版本、应用公钥、有效会话、授权、设备和绑定。会话指向的授权仍须与证书一致，每次写回都检查会话摘要、过期时间、绑定状态和软删除标记。普通会话与数据库席位仍先定位授权再加锁，锁内复核绑定。SQLite 使用自动迁移创建的 `idx_node_license_binding_session_token_hash` 定位会话，避免大量同产品设备时扫描产品下的全部绑定。升级时保留自动迁移及该索引。
 - 数据库保持 WAL 和 FULL 同步。此改动不延长授权、设备会话或在线席位有效期，也不缓存授权结果。
 
 以下命令可单独检查计划和业务层开销。基准使用合成的同产品绑定，排除网络、加解密与防重放处理，不能作为整机容量。
 
 ```bash
-go test -mod=readonly -run '^TestHeartbeatAdmission' ./domain/service
-go test -mod=readonly -run '^TestSecureHeartbeatAtomicClaim$' ./api
-go test -mod=readonly -run '^$' -bench '^BenchmarkHeartbeatAdmission$' -benchmem -count=3 ./domain/service
+go test -mod=readonly -run '^Test(HeartbeatAdmission|SignedHeartbeatIndexedSnapshot|HeartbeatSessionWrite|ApplicationRead|FirstRegistration|RenewalQueryPlan)' ./domain/service
+go test -mod=readonly -run '^Test(SecureHeartbeatAtomicClaim|SignedHeartbeatRequiresSameDevice)$' ./api
+go test -mod=readonly -run '^$' -bench '^Benchmark(HeartbeatAdmission|HeartbeatSnapshot|FirstRegistration|LicenseRenewal)$' -benchmem -count=3 ./domain/service
 ```

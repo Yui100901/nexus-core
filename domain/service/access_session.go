@@ -104,8 +104,18 @@ func updateLiveSession(query *gorm.DB, fields map[string]any, token string, now 
 // Sliding idle timeout. Retry with the same bearer if a response is lost.
 func refreshAccessSession(tx *gorm.DB, binding *model.NodeLicenseBinding, token string, now time.Time) error {
 	next := now.Add(sessionIdleTimeout).UnixNano()
-	query := tx.Model(&model.NodeLicenseBinding{}).Where("id = ? AND status = ?", binding.ID, entity.BindingStatusBound)
-	res := updateLiveSession(query, map[string]any{}, token, now)
+	var res *gorm.DB
+	if tx.Dialector.Name() == "sqlite" {
+		// Fixed SQL on the serialized path. Keep the live bearer, deadline
+		// and soft-delete guards of updateLiveSession in the write itself.
+		res = tx.Exec(`UPDATE node_license_binding SET session_expires_ns = MAX(session_expires_ns, ?)
+			WHERE id = ? AND status = ? AND session_token_hash = ?
+			AND session_expires_ns > ? AND deleted_at IS NULL`,
+			next, binding.ID, entity.BindingStatusBound, sessionDigest(token), now.UnixNano())
+	} else {
+		query := tx.Model(&model.NodeLicenseBinding{}).Where("id = ? AND status = ?", binding.ID, entity.BindingStatusBound)
+		res = updateLiveSession(query, map[string]any{}, token, now)
+	}
 	if res.Error != nil {
 		return WrapInternal("refresh access session failed", res.Error)
 	}
