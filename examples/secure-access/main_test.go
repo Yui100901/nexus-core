@@ -19,6 +19,9 @@ func TestDeviceLifecycle(t *testing.T) {
 	t.Setenv("NEXUS_LICENSE_KEY", "test-license-key")
 	t.Setenv("NEXUS_DEVICE_GRANT", "one-use-grant")
 	t.Setenv("NEXUS_TPM_HANDLE", "")
+	if err := os.Unsetenv("NEXUS_TPM_HANDLE"); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	keys, err := secureaccess.NewKeys()
 	if err != nil {
@@ -145,6 +148,9 @@ func TestDeviceLifecycle(t *testing.T) {
 
 func TestLocalProtection(t *testing.T) {
 	t.Setenv("NEXUS_TPM_HANDLE", "")
+	if err := os.Unsetenv("NEXUS_TPM_HANDLE"); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	if _, err := deviceSigner(dir, false); err == nil {
 		t.Fatal("unexpected key creation on heartbeat")
@@ -189,5 +195,18 @@ func TestEndpoints(t *testing.T) {
 	defer closeTransport()
 	if _, err := send([]byte("{}"), ""); err == nil {
 		t.Fatal("redirect accepted")
+	}
+}
+
+func TestTPMNoFallback(t *testing.T) {
+	dir := t.TempDir()
+	for _, handle := range []string{"", "invalid"} {
+		t.Setenv("NEXUS_TPM_HANDLE", handle)
+		if _, err := deviceSigner(dir, true); err == nil {
+			t.Fatal("invalid TPM handle was accepted")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "device.p8")); !os.IsNotExist(err) {
+			t.Fatal("unexpected software key")
+		}
 	}
 }

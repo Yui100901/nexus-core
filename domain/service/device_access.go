@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"nexus-core/deviceidentity"
 	"nexus-core/domain/entity"
 	"nexus-core/global"
 	"nexus-core/persistence/model"
@@ -76,6 +77,9 @@ func AcceptProof(ctx context.Context, productID uint, deviceCode string) error {
 		return invalidDevice()
 	}
 	req := p.opened.Request
+	if err := deviceidentity.Verify(req.Attestation, p.opened.DevicePublic, productID, deviceCode); err != nil {
+		return invalidDevice()
+	}
 	if req.Certificate != "" {
 		cert, err := secureaccess.VerifyCertificate(p.profile, req.Certificate)
 		if err != nil || cert.DevicePublic != p.opened.DevicePublic {

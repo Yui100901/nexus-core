@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"nexus-core/api"
+	"nexus-core/deviceidentity"
 	_ "nexus-core/docs"
 	"nexus-core/domain/service"
 	"nexus-core/global"
@@ -60,6 +61,9 @@ func execCommand(name string, arg ...string) error {
 // main 应用程序入口点
 // 初始化配置、注册路由、启动服务器
 func main() {
+	if err := deviceidentity.ValidateConfig(); err != nil {
+		panic(err)
+	}
 	if err := global.ValidateSeatMode(); err != nil {
 		panic(err)
 	}

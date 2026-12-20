@@ -1,0 +1,108 @@
+// Package deviceidentity provides an optional provisioning-CA policy and a
+// crypto.Signer for persistent TPM 2.0 device keys.
+package deviceidentity
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+)
+
+const maxPEM = 16 << 10
+
+var (
+	errCA    = errors.New("invalid NEXUS_DEVICE_CA_FILE")
+	errProof = errors.New("invalid device attestation")
+)
+
+// DeviceURI is the exact URI SAN that a trusted provisioner must authorize.
+// Hash the device code as-is so reserved URI characters need no escaping.
+func DeviceURI(productID uint, deviceCode string) string {
+	return fmt.Sprintf("urn:nexus-core:device:%d:%x", productID, sha256.Sum256([]byte(deviceCode)))
+}
+
+func singleCertificate(data []byte) (*x509.Certificate, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) > maxPEM || !bytes.HasPrefix(data, []byte("-----BEGIN CERTIFICATE-----")) || bytes.Count(data, []byte("-----BEGIN ")) != 1 {
+		return nil, errProof
+	}
+	b, rest := pem.Decode(data)
+	if b == nil || b.Type != "CERTIFICATE" || len(b.Headers) != 0 || len(rest) != 0 {
+		return nil, errProof
+	}
+	return x509.ParseCertificate(b.Bytes)
+}
+
+// A configured but empty or unavailable trust anchor must never disable policy.
+func anchor() (*x509.Certificate, error) {
+	path, enabled := os.LookupEnv("NEXUS_DEVICE_CA_FILE")
+	if !enabled {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errCA
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxPEM {
+		return nil, errCA
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPEM+1))
+	if err != nil || len(data) > maxPEM {
+		return nil, errCA
+	}
+	c, err := singleCertificate(data)
+	now := time.Now()
+	if err != nil || !c.IsCA || !c.BasicConstraintsValid || c.KeyUsage&x509.KeyUsageCertSign == 0 ||
+		now.Before(c.NotBefore) || !now.Before(c.NotAfter) || !bytes.Equal(c.RawSubject, c.RawIssuer) ||
+		c.CheckSignatureFrom(c) != nil || len(c.UnhandledCriticalExtensions) != 0 {
+		return nil, errCA
+	}
+	return c, nil
+}
+
+// ValidateConfig checks the configured trust anchor before listening.
+func ValidateConfig() error {
+	_, err := anchor()
+	return err
+}
+
+// Verify authenticates an operator-issued attestation for the signing key of
+// an already signature-verified request. It does not by itself prove custody of
+// the key or inspect the client's hardware. Never use public web PKI roots.
+func Verify(attestation, public string, productID uint, deviceCode string) error {
+	root, err := anchor()
+	if err != nil || root == nil {
+		return err
+	}
+	if len(attestation) > maxPEM || productID == 0 || deviceCode == "" {
+		return errProof
+	}
+	c, err := singleCertificate([]byte(attestation))
+	if err != nil || c.IsCA || !c.BasicConstraintsValid || c.KeyUsage != x509.KeyUsageDigitalSignature ||
+		len(c.ExtKeyUsage) != 1 || c.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(c.UnknownExtKeyUsage) != 0 ||
+		len(c.URIs) != 1 || c.URIs[0].String() != DeviceURI(productID, deviceCode) ||
+		base64.RawURLEncoding.EncodeToString(c.RawSubjectPublicKeyInfo) != public {
+		return errProof
+	}
+	key, ok := c.PublicKey.(*ecdsa.PublicKey)
+	if !ok || key.Curve != elliptic.P256() {
+		return errProof
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	if _, err = c.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return errProof
+	}
+	return nil
+}
