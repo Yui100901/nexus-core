@@ -45,7 +45,7 @@
 
 ## 发现与边界
 
-- **成功提示文本有歧义。** `DELETE /licenses/{id}/bindings` 和 `DELETE /licenses/{id}` 返回 200 时，历史字段 `data` 都可能是 `"renew success"`。已实测前者清空绑定、后者归档，未产生续费审计。接入方按操作类型、状态码及复查结果判断，避免展示该字符串。本次保留现有 API 行为。
+- **成功提示文本有歧义（已在 [#68](https://github.com/Yui100901/nexus-core/issues/68) 修复）。** 本轮基线中清空绑定和归档授权均返回 `renew success`，实际未产生续费审计。修复后分别返回 `bindings cleared` 和 `license archived`。新增 `TestLicenseOperationResponses` 覆盖标准接口及兼容接口。
 - 本机使用 Linux、Go 1.26.12、Node.js 24、Chromium 和 Mosquitto 2.0.21。编译与浏览器并行执行期间有进程被终止，个别浏览器重跑出现渲染进程退出。降低并行度后各组完整通过。未确认浏览器进程退出的具体原因。
 - 本轮验证功能和并发正确性，未重新测量容量上限。未接真实支付、生产凭据、公网和生产反向代理。Windows 发布脚本未在本轮 Linux 环境运行。未对每种客户端、每个历史别名或所有故障组合穷举。
 
