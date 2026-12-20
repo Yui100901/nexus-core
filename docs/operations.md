@@ -22,7 +22,7 @@ go build -mod=readonly -o ./bin/nexus-core .
 
 | 位置 | 当前行为 |
 | --- | --- |
-| `port` | 默认 8080。进程监听 `:端口`，未内建 HTTPS 或仅绑定回环地址的配置。使用防火墙限制直接访问 |
+| `port` | 默认 8080。仅内建 TLS 模式监听所有网卡，其余模式绑定 127.0.0.1 |
 | `db_list` | `default_db_name` 应与连接的 `name` 一致。示例的 `test` 是逻辑名称。相对 `db_path` 基于进程工作目录 |
 | SQLite | 默认 `./data/nexus-core.db`，WAL、FULL、单连接。旧配置中的 20 / 10 建议调整为 1 / 1，参阅[迁移细节](sqlite.md) |
 | `swagger_enabled` | 默认开启。生产环境可关闭。仓库配置的 `auto_open_browser` 为 false，无配置文件时内置值为 true |
@@ -44,9 +44,31 @@ go build -mod=readonly -o ./bin/nexus-core .
 | `NEXUS_ACCESS_QUEUE_SIZE` | 1024 | 等待中的请求数，0 表示不排队 |
 | `NEXUS_ACCESS_QUEUE_TIMEOUT_MS` | 8000 | 排队超时毫秒数，另留业务和网络时间。取值范围见[入口保护](heartbeat-client.md) |
 
+## 传输安全
+
+升级前先确认监听方式。不要再将 HTTP 端口暴露给远端设备。服务进程读取下列环境变量，模式拼写错误或证书配置不完整时拒绝启动。
+
+| NEXUS_TRANSPORT | 用途 | 行为 |
+| --- | --- | --- |
+| `local` 或未设置 | 本机开发 | 只允许回环 HTTP/WS，明文 MQTT 仅限回环 IP |
+| `tls` | 服务直接对外 | 启用 HTTPS/WSS，证书和私钥路径分别用 `NEXUS_TLS_CERT_FILE` 和 `NEXUS_TLS_KEY_FILE` 提供。最低 TLS 1.2，优先使用 TLS 1.3 |
+| `proxy` | 本机反向代理终止 TLS | 仅监听 IPv4 回环，要求单一 `X-Forwarded-Proto: https`。代理必须用实际协议覆盖头部，本机进程属于信任边界。共享主机优先使用 tls 模式 |
+
+```bash
+export NEXUS_TRANSPORT=tls
+export NEXUS_TLS_CERT_FILE=/etc/nexus/fullchain.pem
+export NEXUS_TLS_KEY_FILE=/etc/nexus/privkey.pem
+export NEXUS_LICENSE_HMAC_FILE=/etc/nexus/license-hmac.key
+./nexus-core
+```
+
+预先创建只有服务用户可访问的密钥目录。首次迁移前备份旧库，随后把自动生成的 HMAC 密钥另行安全备份。参阅[摘要迁移和恢复](license-key-handling.md)。不要在日志中记录请求体或完整 URL。证书到期前更换并重启服务。客户端必须校验服务端主机名与证书链。远端用户只分发 HTTPS、WSS 地址。不要依赖 HTTP 跳转保护首个请求。
+
+生产模式下，启用的 `mqtt_access` 和已配置的远控 `mqtt` 都要求 `ssl://主机名:端口`，校验系统信任的证书。不要在地址里拼接账号或密码。开发模式允许的明文 Broker 地址仅供回环测试。
+
 ## 代理与访问范围
 
-示例假设入口已启用 HTTPS，静态站点发布到 `/srv/nexus-web`，服务与代理位于同一主机。下列 Nginx 片段放在已有站点的 `server` 块内。管理台 API 地址填 `https://实际域名/api`。代理去掉 `/api/` 前缀，保留原请求头和查询参数。
+示例使用 `NEXUS_TRANSPORT=proxy`，假设入口已启用 HTTPS，静态站点发布到 `/srv/nexus-web`，服务与代理位于同一主机。下列 Nginx 片段放在已有站点的 `server` 块内。管理台 API 地址填 `https://实际域名/api`。代理去掉 `/api/` 前缀，保留原请求头和查询参数。
 
 ```nginx
 root /srv/nexus-web;
@@ -56,12 +78,14 @@ location / {
 location /api/ {
     proxy_pass http://127.0.0.1:8080/;
     proxy_http_version 1.1;
+    proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header Host $host;
     proxy_set_header Authorization $http_authorization;
 }
 location = /access/ws {
     proxy_pass http://127.0.0.1:8080/access/ws;
     proxy_http_version 1.1;
+    proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header Host $http_host;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
@@ -70,6 +94,7 @@ location = /access/ws {
 location = /api/node-control/ws {
     proxy_pass http://127.0.0.1:8080/node-control/ws;
     proxy_http_version 1.1;
+    proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_set_header Authorization $http_authorization;

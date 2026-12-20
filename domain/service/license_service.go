@@ -5,6 +5,7 @@ import (
 	"errors"
 	"nexus-core/global"
 	"nexus-core/monitor"
+	"nexus-core/persistence/licensekey"
 	"nexus-core/persistence/model"
 	"regexp"
 	"strings"
@@ -97,7 +98,7 @@ func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreat
 	}
 
 	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&licenses).Error; err != nil {
+		if err := licenseRepo.BatchCreateLicense(ctx, tx, licenses); err != nil {
 			return WrapInternal("batch create licenses failed", err)
 		}
 		for i := range licenses {
@@ -548,13 +549,7 @@ func validateBatchCreateLicenseCommand(cmd BatchCreateLicenseCommand) error {
 var licenseSuffixPattern = regexp.MustCompile("^[a-zA-Z0-9]{1,4}$")
 
 func licenseKeyHint(key string) string {
-	const mask = "****"
-	// Older installations may have short or non-ASCII keys.
-	chars := []rune(key)
-	if len(chars) <= 8 {
-		return mask
-	}
-	return mask + string(chars[len(chars)-4:])
+	return licensekey.Hint(key)
 }
 
 func toIssuedLicenseData(license *model.License) *IssuedLicenseData {

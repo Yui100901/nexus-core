@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"nexus-core/persistence/licensekey"
 	"nexus-core/persistence/model"
 
 	"gorm.io/gorm"
@@ -21,14 +22,24 @@ func NewLicenseRepository() *LicenseRepository {
 
 // Create 创建 License
 func (r *LicenseRepository) Create(ctx context.Context, db *gorm.DB, license *model.License) error {
-	if err := gorm.G[model.License](db).Create(ctx, license); err != nil {
-		return err
-	}
-	return nil
+	raw := license.LicenseKey
+	license.LicenseKey = licensekey.Storage(db, raw)
+	defer func() { license.LicenseKey = raw }()
+	return gorm.G[model.License](db).Create(ctx, license)
 }
 
 // BatchCreateLicense 批量创建 License
 func (r *LicenseRepository) BatchCreateLicense(ctx context.Context, db *gorm.DB, licenses []model.License) error {
+	raw := make([]string, len(licenses))
+	for i := range licenses {
+		raw[i] = licenses[i].LicenseKey
+		licenses[i].LicenseKey = licensekey.Storage(db, raw[i])
+	}
+	defer func() {
+		for i := range licenses {
+			licenses[i].LicenseKey = raw[i]
+		}
+	}()
 	return gorm.G[model.License](db).CreateInBatches(ctx, &licenses, 100)
 }
 
@@ -68,7 +79,7 @@ func (r *LicenseRepository) GetByID(ctx context.Context, db *gorm.DB, id uint) (
 
 // GetByKey 根据 LicenseKey 获取领域对象 License
 func (r *LicenseRepository) GetByKey(ctx context.Context, db *gorm.DB, key string) (*model.License, error) {
-	m, err := GetOneByUniqueColumn[model.License](ctx, db, "license_key", key)
+	m, err := GetOneByUniqueColumn[model.License](ctx, db, "license_key", licensekey.Storage(db, key))
 	if err != nil {
 		return nil, err
 	}

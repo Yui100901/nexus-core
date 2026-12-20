@@ -13,6 +13,7 @@ import (
 	"nexus-core/domain/entity"
 	"nexus-core/global"
 	"nexus-core/monitor"
+	"nexus-core/persistence/licensekey"
 	"nexus-core/persistence/model"
 
 	"gorm.io/gorm"
@@ -60,7 +61,7 @@ func issueAccessSession(tx *gorm.DB, result *RegisterResult, previous string) er
 // renewal, registration or a downgrade may commit while admission is waiting.
 func licenseIDForKey(db *gorm.DB, key string) (uint, error) {
 	var license model.License
-	err := db.Select("id").Where("license_key = ?", key).Take(&license).Error
+	err := db.Select("id").Where("license_key = ?", licensekey.Storage(db, key)).Take(&license).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return 0, accessDenied(ErrorKindBadRequest, "license_invalid", "invalid license")
 	}
