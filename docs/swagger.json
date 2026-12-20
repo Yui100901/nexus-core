@@ -166,6 +166,27 @@
                 "security": []
             }
         },
+        "/access/ws": {
+            "get": {
+                "description": "Send one JSON text frame per operation. See docs/native-access.md for authentication, request_id and replies.",
+                "tags": [
+                    "access"
+                ],
+                "summary": "WebSocket device registration, activation and heartbeat",
+                "responses": {
+                    "101": {
+                        "description": "Switching Protocols"
+                    },
+                    "400": {
+                        "description": "Invalid WebSocket handshake or query parameters"
+                    },
+                    "403": {
+                        "description": "Origin rejected"
+                    }
+                },
+                "security": []
+            }
+        },
         "/audit-logs": {
             "get": {
                 "consumes": [

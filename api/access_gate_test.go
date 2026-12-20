@@ -40,11 +40,8 @@ func TestAccessQueueRejectsBothRoutesAndRecovers(t *testing.T) {
 
 func checkGateRecovery(t *testing.T, g *accessGate) {
 	t.Helper()
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
-	g.serve(c, func() (any, error) { return "recovered", nil })
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "recovered") || len(g.active)+len(g.waiting) != 0 {
+	res := g.run(context.Background(), func() (any, error) { return "recovered", nil })
+	if res.Code != 200 || res.Data != "recovered" || len(g.active)+len(g.waiting) != 0 {
 		t.Fatal("gate did not recover")
 	}
 }
@@ -100,9 +97,7 @@ func TestAccessQueueDeadlineAndPanicRelease(t *testing.T) {
 				t.Fatal("handler not run")
 			}
 		}()
-		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
-		g.serve(c, func() (any, error) { panic("failure") })
+		g.run(context.Background(), func() (any, error) { panic("failure") })
 	}()
 	checkGateRecovery(t, g)
 }

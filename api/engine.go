@@ -44,7 +44,7 @@ func NewServer() *gin.Engine {
 
 // RegisterDefaultRoutes 注册默认的API路由
 // 包括健康检查端点、控制器路由和Swagger文档
-func RegisterDefaultRoutes() {
+func RegisterDefaultRoutes() *AccessController {
 	WebEngine.GET("/health", health)
 	WebEngine.GET("/admin/session", adminSession)
 
@@ -52,7 +52,8 @@ func RegisterDefaultRoutes() {
 	NewLicenseController().RegisterRoutes(WebEngine)
 	NewProductController().RegisterRoutes(WebEngine)
 	NewNodeController().RegisterRoutes(WebEngine)
-	NewAccessController().RegisterRoutes(WebEngine)
+	access := NewAccessController()
+	access.RegisterRoutes(WebEngine)
 	NewControlController().RegisterRoutes(WebEngine)
 	NewMonitorController().RegisterRoutes(WebEngine)
 
@@ -62,6 +63,7 @@ func RegisterDefaultRoutes() {
 		// the generated swagger JSON is served at /swagger/doc.json by swag; use that URL in the UI
 		WebEngine.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler, ginSwagger.URL(cfg.SwaggerDocURL)))
 	}
+	return access
 }
 
 // health reports liveness without testing database availability.

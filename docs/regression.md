@@ -46,7 +46,7 @@ NEXUS_MQTT_INTEGRATION=1 NEXUS_MQTT_BROKER_VERSION=2.0.18 \
 以下命令从仓库根目录运行。Swagger 检查对照实际路由、参数与认证要求，并比对编译进服务的规范和仓库里的 JSON。示例节点共用的参数检查覆盖错误节点、服务、指令 ID、取值范围、额外字段和超大输入。
 
 ```sh
-go test -mod=readonly -count=1 -run '^TestSwaggerRoutesAndCredentials$' ./api
+go test -mod=readonly -count=1 -run '^Test(SwaggerRoutesAndCredentials|AccessWebSocket.*)$' ./api
 go test -mod=readonly -count=1 ./examples/...
 go build -mod=readonly ./examples/...
 ```

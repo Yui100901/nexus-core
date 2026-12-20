@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"net/http"
 	"strings"
 
 	"nexus-core/api/dto"
@@ -12,11 +14,10 @@ import (
 // AccessController 处理客户端心跳请求
 // 负责验证许可证、管理节点绑定和控制并发访问
 type AccessController struct {
-	gate *accessGate
-	ls   *service.LicenseService // 许可证服务，处理许可证验证和激活
-	ns   *service.NodeService    // 节点服务，管理节点创建和绑定
-	ps   *service.ProductService // 产品服务，处理产品版本验证
-	as   *service.AccessService  // 新增：业务服务层
+	gate         *accessGate
+	wsContext    context.Context
+	closeSockets context.CancelFunc
+	as           *service.AccessService
 }
 
 // NewAccessController 创建新的访问控制器实例
@@ -25,19 +26,23 @@ func NewAccessController() *AccessController {
 	ns := service.NewNodeService()
 	ps := service.NewProductService()
 	as := service.NewAccessService(ls, ns, ps)
+	wsContext, closeSockets := context.WithCancel(context.Background())
 	return &AccessController{
-		gate: newAccessGate(),
-		ls:   ls,
-		ns:   ns,
-		ps:   ps,
-		as:   as,
+		wsContext:    wsContext,
+		closeSockets: closeSockets,
+		gate:         newAccessGate(),
+		as:           as,
 	}
 }
+
+// CloseWebSockets releases connections hijacked by /access/ws during shutdown.
+func (c *AccessController) CloseWebSockets() { c.closeSockets() }
 
 // RegisterRoutes 注册访问相关的路由
 func (c *AccessController) RegisterRoutes(r *gin.Engine) {
 	g := r.Group("/access")
 	{
+		g.GET("/ws", c.AccessWebSocket)
 		g.POST("/register", c.Register)
 		g.POST("/heartbeat", c.Heartbeat)
 	}
@@ -69,13 +74,23 @@ func (c *AccessController) Register(ctx *gin.Context) {
 		return
 	}
 
-	token := bearerToken(ctx)
+	writeAccessResponse(ctx, c.register(ctx.Request.Context(), cmd, bearerToken(ctx)))
+}
+
+func writeAccessResponse(ctx *gin.Context, result CommonResponse) {
+	if result.Code == http.StatusServiceUnavailable {
+		ctx.Header("Retry-After", "1")
+	}
+	ctx.JSON(result.Code, result)
+}
+
+func (c *AccessController) register(ctx context.Context, cmd dto.RegisterCommand, token string) CommonResponse {
 	var sessionToken string
 	if strings.HasPrefix(token, service.SessionTokenPrefix) {
 		sessionToken, token = token, ""
 	}
-	c.gate.serve(ctx, func() (any, error) {
-		return c.as.Register(ctx.Request.Context(), service.AccessCommand{
+	return c.gate.run(ctx, func() (any, error) {
+		return c.as.Register(ctx, service.AccessCommand{
 			NodeToken:       token,
 			PreviousSession: sessionToken,
 			RequestSession:  cmd.RequestSession,
@@ -87,7 +102,7 @@ func (c *AccessController) Register(ctx *gin.Context) {
 	})
 }
 
-// Heartbeat 现在也很薄
+// Heartbeat 处理客户端业务心跳
 // 客户端定期发送心跳以验证许可证有效性并更新节点状态
 // 若期间在线的节点解绑，或过期等操作会导致强制下线
 // @Summary Client heartbeat
@@ -114,20 +129,25 @@ func (c *AccessController) Heartbeat(ctx *gin.Context) {
 	}
 
 	token := bearerToken(ctx)
+	// Legacy HTTP clients may send unrelated authorization headers with the key.
+	if cmd.LicenseKey != "" && !strings.HasPrefix(token, service.SessionTokenPrefix) {
+		token = ""
+	}
+	writeAccessResponse(ctx, c.heartbeat(ctx.Request.Context(), cmd, token))
+}
+
+func (c *AccessController) heartbeat(ctx context.Context, cmd dto.HeartbeatCommand, token string) CommonResponse {
 	if cmd.LicenseKey == "" && token == "" {
-		accessFailure(ctx, service.ErrBadRequest("license_key or access session required"))
-		return
+		return accessError(service.ErrBadRequest("license_key or access session required"))
 	}
-	// Legacy clients may send unrelated authorization headers with the key.
-	if cmd.LicenseKey != "" && strings.HasPrefix(token, service.SessionTokenPrefix) {
-		accessFailure(ctx, service.ErrBadRequest("provide either license_key or access session"))
-		return
+	if cmd.LicenseKey != "" && token != "" {
+		return accessError(service.ErrBadRequest("provide either license_key or access session"))
 	}
-	c.gate.serve(ctx, func() (any, error) {
+	return c.gate.run(ctx, func() (any, error) {
 		if cmd.LicenseKey == "" {
-			return c.as.HeartbeatSession(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, token)
+			return c.as.HeartbeatSession(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, token)
 		}
-		return c.as.Heartbeat(ctx.Request.Context(), cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, cmd.LicenseKey)
+		return c.as.Heartbeat(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, cmd.LicenseKey)
 	})
 }
 

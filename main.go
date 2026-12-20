@@ -73,7 +73,7 @@ func main() {
 	r := api.WebEngine
 
 	// register default routes
-	api.RegisterDefaultRoutes()
+	access := api.RegisterDefaultRoutes()
 
 	// start monitor (after DB ready)
 	if !global.DatabaseSeatsEnabled() {
@@ -127,6 +127,8 @@ func main() {
 		Addr:    addr,
 		Handler: r,
 	}
+
+	server.RegisterOnShutdown(access.CloseWebSockets)
 
 	// run server in background
 	go func() {

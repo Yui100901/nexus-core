@@ -7,8 +7,6 @@ import (
 	"os"
 	"strconv"
 	"time"
-
-	"github.com/gin-gonic/gin"
 )
 
 // One gate per access controller, shared by registration and heartbeat.
@@ -67,22 +65,21 @@ func (g *accessGate) acquire(ctx context.Context) bool {
 	}
 }
 
-func (g *accessGate) serve(c *gin.Context, run func() (any, error)) {
-	if !g.acquire(c.Request.Context()) {
-		retry := true
-		c.Header("Retry-After", "1")
-		c.AbortWithStatusJSON(http.StatusServiceUnavailable, CommonResponse{
-			Code: http.StatusServiceUnavailable, Message: "access queue busy", Reason: "service_overloaded", Retryable: &retry,
-		})
-		return
+func accessOverloaded() CommonResponse {
+	retry := true
+	return CommonResponse{
+		Code: http.StatusServiceUnavailable, Message: "access queue busy", Reason: "service_overloaded", Retryable: &retry,
 	}
-	result, err := func() (any, error) {
-		defer func() { <-g.active }()
-		return run()
-	}()
+}
+
+func (g *accessGate) run(ctx context.Context, run func() (any, error)) CommonResponse {
+	if !g.acquire(ctx) {
+		return accessOverloaded()
+	}
+	defer func() { <-g.active }()
+	result, err := run()
 	if err != nil {
-		accessFailure(c, err)
-		return
+		return accessError(err)
 	}
-	Success(c, result)
+	return CommonResponse{Code: CodeOK, Message: "ok", Data: result}
 }
