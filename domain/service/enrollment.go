@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"hash/maphash"
 	"time"
 
@@ -35,17 +34,30 @@ func enrollmentTransaction(ctx context.Context, id uint, deviceCode string, chan
 	return commitSeatChange(ctx, nil, change)
 }
 
-// createFreshNode preserves the old row and its ID for historical records.
+// The device code stays unique after a soft delete. Only inspect the fields
+// needed for admission and archiving, including when a prior node is hidden.
+func enrollmentNode(tx *gorm.DB, code string) (model.Node, error) {
+	var prior model.Node
+	err := tx.Unscoped().Select("id", "device_code", "status", "deleted_at").
+		Where("device_code = ?", code).Limit(1).Find(&prior).Error
+	if err != nil {
+		return prior, WrapInternal("check prior node failed", err)
+	}
+	return prior, nil
+}
+
+func createFreshNode(ctx context.Context, tx *gorm.DB, node *model.Node) error {
+	prior, err := enrollmentNode(tx, node.DeviceCode)
+	if err != nil {
+		return err
+	}
+	return insertFreshNode(ctx, tx, node, prior)
+}
+
 // Only a soft-deleted row may give up its unique code. The replacement is a
 // new node, so no old bindings, metadata or control commands follow the code.
-func createFreshNode(ctx context.Context, tx *gorm.DB, node *model.Node) error {
-	var prior model.Node
-	err := tx.Unscoped().Select("id", "device_code", "deleted_at").
-		Where("device_code = ?", node.DeviceCode).Take(&prior).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return WrapInternal("check prior node failed", err)
-	}
-	if err == nil {
+func insertFreshNode(ctx context.Context, tx *gorm.DB, node *model.Node, prior model.Node) error {
+	if prior.ID != 0 {
 		if !prior.DeletedAt.Valid {
 			return ErrConflict("device code is already registered")
 		}
@@ -67,6 +79,34 @@ func createFreshNode(ctx context.Context, tx *gorm.DB, node *model.Node) error {
 			"device_code": prior.DeviceCode, "new_node_id": node.ID,
 		})
 	}
+	return nil
+}
+
+// Only for a newly inserted node. There is no prior binding to rotate
+// or recover. The unique (node, license) constraint must reject a collision,
+// never upsert over a live session or a tombstone.
+func bindNewRegistration(ctx context.Context, tx *gorm.DB, license *entity.License, r *RegisterResult, requestSession bool) error {
+	if err := incrementLicenseNodeCount(ctx, tx, r.LicenseID); err != nil {
+		return err
+	}
+	b := newBinding(r.NodeID, r.LicenseID, r.ProductID, time.Now())
+	if p := proofOf(ctx); p != nil {
+		if err := p.prepareDevice(r, &b, false); err != nil {
+			return err
+		}
+	}
+	if requestSession {
+		if _, err := prepareAccessSession(r); err != nil {
+			return err
+		}
+		b.SessionTokenHash = sessionDigest(r.SessionToken)
+		b.SessionExpiresNS = r.SessionExpiresAt.UnixNano()
+	}
+	if err := tx.Create(&b).Error; err != nil {
+		return WrapInternal("create binding failed", err)
+	}
+	license.CurrentNodeCount++
+	r.BindingEstablished = true
 	return nil
 }
 

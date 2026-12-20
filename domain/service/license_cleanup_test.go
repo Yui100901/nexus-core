@@ -74,6 +74,15 @@ func TestLicenseCleanupSelectionAndRetention(t *testing.T) {
 }
 
 func TestLicenseCleanupConcurrentRenewal(t *testing.T) {
+	for _, mode := range []string{"memory", "database"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("NEXUS_SEAT_MODE", mode)
+			testLicenseCleanupConcurrentRenewal(t, mode)
+		})
+	}
+}
+
+func testLicenseCleanupConcurrentRenewal(t *testing.T, mode string) {
 	for _, renewalFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "renewal commits first", false: "archive commits first"}[renewalFirst], func(t *testing.T) {
 			f := newFlowFixture(t, 1, 1, 24)
@@ -100,13 +109,21 @@ func TestLicenseCleanupConcurrentRenewal(t *testing.T) {
 					t.Fatalf("archived renewal %+v", result)
 				}
 				requireSeatSuccess(t, f.beat("node"))
-				f.checkSeats(t, 1)
+				if mode == "database" {
+					f.checkSharedSeat(t, "node")
+				} else {
+					f.checkSeats(t, 1)
+				}
 			} else {
 				assertAppErrorKind(t, interleaveLicenseRead(t, f, renew, archive), ErrorKindNotFound)
 				if *result != (LicenseCleanupResult{Processed: 1}) {
 					t.Fatalf("archive lost %+v", result)
 				}
-				f.checkSeats(t, 0)
+				if mode == "database" {
+					f.checkSharedSeat(t, "")
+				} else {
+					f.checkSeats(t, 0)
+				}
 			}
 			requireSeatSuccess(t, f.db.Model(&model.LicenseRenewal{}).Count(&events).Error)
 			if (events == 1) != renewalFirst {

@@ -33,27 +33,35 @@ func invalidAccessSession() error {
 	return accessDenied(ErrorKindForbidden, "session_invalid", "access session invalid or expired")
 }
 
+func prepareAccessSession(result *RegisterResult) (time.Time, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return time.Time{}, WrapInternal("generate access session failed", err)
+	}
+	now := time.Now().UTC()
+	expires := now.Add(sessionIdleTimeout)
+	result.SessionToken = SessionTokenPrefix + base64.RawURLEncoding.EncodeToString(buf[:])
+	result.SessionExpiresAt = &expires
+	return now, nil
+}
+
 // A shared license plus a device code must not be able to displace a live
 // session. Require its bearer to rotate, or wait for expiry / admin revocation.
 func issueAccessSession(tx *gorm.DB, result *RegisterResult, previous string) error {
-	var buf [32]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return WrapInternal("generate access session failed", err)
+	now, err := prepareAccessSession(result)
+	if err != nil {
+		return err
 	}
-	token := SessionTokenPrefix + base64.RawURLEncoding.EncodeToString(buf[:])
-	now := time.Now().UTC()
-	expires := now.Add(sessionIdleTimeout)
 	res := tx.Model(&model.NodeLicenseBinding{}).
 		Where("node_id = ? AND license_id = ? AND product_id = ? AND status = ?", result.NodeID, result.LicenseID, result.ProductID, entity.BindingStatusBound).
 		Where("session_expires_ns <= ? OR session_token_hash = ?", now.UnixNano(), sessionDigest(previous)).
-		UpdateColumns(map[string]any{"session_token_hash": sessionDigest(token), "session_expires_ns": expires.UnixNano()})
+		UpdateColumns(map[string]any{"session_token_hash": sessionDigest(result.SessionToken), "session_expires_ns": result.SessionExpiresAt.UnixNano()})
 	if res.Error != nil {
 		return WrapInternal("store access session failed", res.Error)
 	}
 	if res.RowsAffected != 1 {
 		return accessDenied(ErrorKindConflict, "session_active", "access session already active")
 	}
-	result.SessionToken, result.SessionExpiresAt = token, &expires
 	return nil
 }
 

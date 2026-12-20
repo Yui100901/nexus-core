@@ -63,12 +63,17 @@ def generate(path):
     def fmt(values):
         return f"{num(values[0])} → {num(values[1])}"
 
-    baseline = "兼容接入" if a.get("legacy_before",True) else "严格认证 v1"
+    baseline = "兼容接入" if a.get("legacy_before", True) else "严格认证 v1"
+    if a.get("baseline_v2"):
+        baseline = "严格认证 v2"
     candidate = "严格认证 v1" if a.get("candidate_v1", True) else "严格认证 v2"
     lines = ["# Nexus Core 多协议混合压测", "",
              f"基线 [{report['before'][:7]}](https://github.com/Yui100901/nexus-core/commit/{report['before']})，"
              f"候选版 [{report['after'][:7]}](https://github.com/Yui100901/nexus-core/commit/{report['after']})。"
              f"两个版本均使用 TLS 1.3。基线使用{baseline}，候选版使用{candidate}。测量服务、SDK 和 SQLite 的整体变化。", ""]
+    if a.get("timing_both") or a.get("timing"):
+        scope = "双方" if a.get("timing_both") else "候选版"
+        lines.extend([f"**单独诊断轮次**　{scope}已开启接入计时，不与正式对照合并。", ""])
     passed = all(r["valid"] for r in report["runs"])
     if not passed:
         lines.extend(["**存在请求失败或状态不一致。** 请先检查原始数据的 errors 和 database 字段。延迟统计只含成功请求。", ""])
@@ -90,9 +95,24 @@ def generate(path):
         version = "基线" if r["label"] == "before" else "候选"
         rows.append([f"{r['pair']} {version}", f"{fail}/{attempts} ({fail*100/attempts:.3f}%)", f"{db['activated']}/{db['bound']}",
                      " → ".join(str(ps[name]["seats"]) for name in PHASES),
-                     f"{db['renewals']}/{db['added_hours']}", num(ps["steady"]["successful_ops_s"]), num(ps["mixed"]["successful_ops_s"]),
+                     f"{db['renewals']}/{db['added_hours']}", num(ps["enrollment"]["successful_ops_s"]),
+                     num(ps["steady"]["successful_ops_s"]), num(ps["mixed"]["successful_ops_s"]),
                      "通过" if r["valid"] else "未通过"])
-    table(lines, ["次序", "失败/请求", "激活/绑定", "四阶段在线数", "续期单/新增小时", "持续心跳/秒", "混合操作/秒", "核对"], rows)
+    table(lines, ["次序", "失败/请求", "激活/绑定", "四阶段在线数", "续期单/新增小时", "注册激活/秒", "持续心跳/秒", "混合操作/秒", "核对"], rows)
+    lines.extend(["## 混合阶段的管理端续期", "",
+                  "完成速率为该轮成功续期笔数除以整段混合用时。P50、P95、P99 仅统计成功续期，单位为毫秒。", ""])
+    def renew_rate(p):
+        return p["detail"]["renew"]["success"] / p["seconds"]
+    rows = []
+    for r in report["runs"]:
+        mixed = next(p for p in r["phases"] if p["name"] == "mixed")
+        renew = mixed["detail"]["renew"]
+        version = "基线" if r["label"] == "before" else "候选"
+        rows.append([f"{r['pair']} {version}", f"{renew['success']}/{renew['attempts']}",
+                     num(renew_rate(mixed)), *[num(renew.get(f"p{q}_ms")) for q in (50, 95, 99)]])
+    rows.append(["中位数对比", "—", fmt(get("mixed", renew_rate)),
+                 *[fmt(get("mixed", lambda p: p["detail"]["renew"].get(f"p{q}_ms"))) for q in (50, 95, 99)]])
+    table(lines, ["次序", "成功/请求", "续期笔数/秒", "P50", "P95", "P99"], rows)
     lines.extend(["## 按协议查看", "", "以下是混合负载中各协议完成一次请求的耗时，包含客户端封装、传输、服务端处理和客户端核验。报文大小只统计每次收发的业务正文和 HTTP Bearer 凭据，单位为字节，不含网络层或协议层开销。", ""])
     rows = []
     for phase in ["enrollment","first","steady","mixed"]:

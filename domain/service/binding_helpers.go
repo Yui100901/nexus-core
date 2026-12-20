@@ -10,6 +10,13 @@ import (
 	"gorm.io/gorm"
 )
 
+func newBinding(nodeID, licenseID, productID uint, now time.Time) model.NodeLicenseBinding {
+	return model.NodeLicenseBinding{
+		NodeID: nodeID, LicenseID: licenseID, ProductID: productID,
+		Status: int(entity.BindingStatusBound), IsBound: true, BoundAt: &now,
+	}
+}
+
 func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *entity.License, productID uint) (bool, error) {
 	var binding model.NodeLicenseBinding
 	// The pair is unique even for legacy soft-deleted rows. Only a live,
@@ -46,14 +53,7 @@ func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *e
 
 	now := time.Now()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		binding = model.NodeLicenseBinding{
-			NodeID:    nodeID,
-			LicenseID: license.ID,
-			ProductID: productID,
-			Status:    int(entity.BindingStatusBound),
-			IsBound:   true,
-			BoundAt:   &now,
-		}
+		binding = newBinding(nodeID, license.ID, productID, now)
 		if err := tx.WithContext(ctx).Create(&binding).Error; err != nil {
 			return false, WrapInternal("create binding failed", err)
 		}
