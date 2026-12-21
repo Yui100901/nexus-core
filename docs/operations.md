@@ -60,6 +60,7 @@ go build -mod=readonly -o ./bin/nexus-core .
 | `NEXUS_SEAT_MODE` | `memory` | 同机多个进程共用同一本地 SQLite 文件时，全部使用 `database`，按[切换说明](seats.md)操作 |
 | `NEXUS_ACCESS_CONCURRENCY` | 4 | 同时执行的注册与心跳总数 |
 | `NEXUS_ACCESS_QUEUE_SIZE` | 1024 | 等待中的请求数，0 表示不排队 |
+| `NEXUS_OFFLINE_GRACE_SECONDS` | 0 | [短时宽限](grace.md)，范围 0 至 120。客户端也必须显式启用。按最后一次有效心跳起算 |
 | `NEXUS_ACCESS_TIMING` | 关闭 | 设为 `1` 时每千次加密请求汇总[排队与处理耗时](access-timing.md)。不记录请求正文、设备标识和凭据 |
 | `NEXUS_ACCESS_QUEUE_TIMEOUT_MS` | 8000 | 排队超时毫秒数，另留业务和网络时间。取值范围见[入口保护](heartbeat-client.md) |
 
@@ -138,7 +139,7 @@ nexus_get 'products?page_size=1' | jq -e '.data | type == "array"'
 nexus_get monitor/online | jq '.data | {total_online,by_product,by_license}'
 ```
 
-`/health` 不会探测数据库。用产品查询验证读路径，再用独立测试授权核对注册、心跳和审计。由浏览器刷新管理台的「License」页面，确认页面和 API 都能正确加载。
+`/health` 不会探测数据库。使用同一管理入口执行 `nexus_get readyz` 检查 SQLite 授权表及写入可用性。另有受保护的 `/metrics` 文本指标，详见[探针和告警](observability.md)。用产品查询验证读路径，再用独立测试授权核对注册、心跳和审计。由浏览器刷新管理台的「License」页面，确认页面和 API 都能正确加载。
 
 Swagger UI 和 JSON 都受管理认证保护。直接点开页面可能返回 401，页面、静态资源和规范文件均需携带管理员凭据。若启用了 Swagger，可用 `nexus_get swagger/doc.json | jq '.paths | keys'` 查看规范。规范默认主机为 `localhost:8080`，反向代理场景要核对地址和前缀。不要把令牌写进链接。规范中 `AdminBearer` 对应管理员，`NodeBearer` 对应节点。使用支持 Swagger 2.0 的工具时输入完整的 `Bearer <令牌>`，设备注册和心跳按[接入会话](access-sessions.md)单独传参。
 
@@ -185,3 +186,10 @@ PY
 | MQTT 心跳无响应 | 检查是否出现 `MQTT access subscribed`，再查前缀、Client ID 冲突、通道 ACL、QoS、保留标志和请求 ID，见[接入排错](mqtt-access.md) |
 | 指令无结果 | 核对远控开关、授权范围、绑定、节点凭据、连接所在进程及回执记录，见[控制诊断](control-audit.md) |
 | 续费提交后断网 | 按原订单号和原小时数重试，核对到期时间及 `renew` 审计，详见[续期规则](license-renewal.md) |
+
+
+## 上线前的真实链路演练
+
+1. 在隔离主机运行[真实时间演练](../scripts/security-benchmark/soak.md)，保留脱敏结果，核对每轮在线席位、续期加时、协议成功数和两次确认之间的间隔。中断测试只允许启动和停止临时测试进程。不要对线上实例注入故障。
+2. 在预发布环境使用专用测试产品，运行[持续客户端](../examples/secure-access/README.md)。首跳后再开放订阅功能。断开网络，确认默认立即暂停或按批准的短时宽限策略执行。恢复后核对最新权益。强制下线后不能自动注册。
+3. 停止发放流量，使用隔离的备份副本恢复并核对故障窗口内的续费与撤销。重新开放前检查实际接入和告警恢复。记录可接受的停机时间、数据丢失窗口和未完成的环境验证。

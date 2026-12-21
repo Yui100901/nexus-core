@@ -54,6 +54,8 @@ func RegisterDefaultRoutes() *AccessController {
 	NewNodeController().RegisterRoutes(WebEngine)
 	access := NewAccessController()
 	access.RegisterRoutes(WebEngine)
+	WebEngine.GET("/readyz", ready)
+	WebEngine.GET("/metrics", access.gate.metrics)
 	NewControlController().RegisterRoutes(WebEngine)
 	NewMonitorController().RegisterRoutes(WebEngine)
 

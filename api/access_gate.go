@@ -17,6 +17,7 @@ type accessGate struct {
 	wait            time.Duration
 	timers          sync.Pool
 	timing          *accessTiming
+	stats           gateMetrics
 }
 
 func newAccessGate() *accessGate {
@@ -100,11 +101,12 @@ func accessOverloaded() CommonResponse {
 	}
 }
 
-func (g *accessGate) run(ctx context.Context, run func() (any, error)) CommonResponse {
+func (g *accessGate) run(ctx context.Context, run func() (any, error)) (response CommonResponse) {
 	if !g.acquire(ctx) {
+		g.stats.rejected.Add(1)
 		return accessOverloaded()
 	}
-	defer func() { <-g.active }()
+	defer func() { <-g.active; g.stats.record(response.Code) }()
 	result, err := run()
 	if err != nil {
 		return accessError(err)

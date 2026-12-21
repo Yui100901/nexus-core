@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"nexus-core/api/dto"
 	"nexus-core/domain/service"
@@ -15,6 +16,7 @@ import (
 // 负责验证许可证、管理节点绑定和控制并发访问
 type AccessController struct {
 	gate         *accessGate
+	offlineGrace time.Duration
 	wsContext    context.Context
 	closeSockets context.CancelFunc
 	as           *service.AccessService
@@ -31,6 +33,7 @@ func NewAccessController() *AccessController {
 		wsContext:    wsContext,
 		closeSockets: closeSockets,
 		gate:         newAccessGate(),
+		offlineGrace: configuredOfflineGrace(),
 		as:           as,
 	}
 }

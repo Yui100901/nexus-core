@@ -247,6 +247,7 @@ func (c *AccessController) mqttSession(parent context.Context, cfg global.MQTTAc
 					publish(topic, c.executeMQTTFrame(ctx, frame))
 				}()
 			default:
+				c.gate.stats.rejected.Add(1)
 				reject(topic, frame.reply(accessOverloaded()))
 			}
 		}

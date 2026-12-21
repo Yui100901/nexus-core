@@ -81,28 +81,38 @@ func ValidateConfig() error {
 // an already signature-verified request. It does not by itself prove custody of
 // the key or inspect the client's hardware. Never use public web PKI roots.
 func Verify(attestation, public string, productID uint, deviceCode string) error {
+	_, err := VerifyWithDeadline(attestation, public, productID, deviceCode)
+	return err
+}
+
+// VerifyWithDeadline also returns the earliest expiry of the authenticated
+// device certificate chain. A zero deadline with no error means no CA policy.
+func VerifyWithDeadline(attestation, public string, productID uint, deviceCode string) (time.Time, error) {
 	root, err := anchor()
 	if err != nil || root == nil {
-		return err
+		return time.Time{}, err
 	}
 	if len(attestation) > maxPEM || productID == 0 || deviceCode == "" {
-		return errProof
+		return time.Time{}, errProof
 	}
 	c, err := singleCertificate([]byte(attestation))
 	if err != nil || c.IsCA || !c.BasicConstraintsValid || c.KeyUsage != x509.KeyUsageDigitalSignature ||
 		len(c.ExtKeyUsage) != 1 || c.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(c.UnknownExtKeyUsage) != 0 ||
 		len(c.URIs) != 1 || c.URIs[0].String() != DeviceURI(productID, deviceCode) ||
 		base64.RawURLEncoding.EncodeToString(c.RawSubjectPublicKeyInfo) != public {
-		return errProof
+		return time.Time{}, errProof
 	}
 	key, ok := c.PublicKey.(*ecdsa.PublicKey)
 	if !ok || key.Curve != elliptic.P256() {
-		return errProof
+		return time.Time{}, errProof
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
 	if _, err = c.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		return errProof
+		return time.Time{}, errProof
 	}
-	return nil
+	if root.NotAfter.Before(c.NotAfter) {
+		return root.NotAfter, nil
+	}
+	return c.NotAfter, nil
 }

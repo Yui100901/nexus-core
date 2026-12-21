@@ -14,9 +14,11 @@ import (
 )
 
 type capacityCommand struct {
-	Op      string
-	Devices int
-	Profile secureaccess.Profile
+	Op        string
+	Devices   int
+	Sequence  int
+	ServerPID int
+	Profile   secureaccess.Profile
 }
 
 type shard struct {
@@ -47,6 +49,12 @@ func runCapacity() {
 			result = s.prepare(c.Devices)
 		case "wave":
 			result = waveFor(s.devices[:s.connected], "heartbeat")
+		case "soak":
+			result = s.mixed(c.Sequence)
+		case "reconnect":
+			cfg.ServerPID = c.ServerPID
+			httpClient.CloseIdleConnections()
+			result = waveFor(s.devices[:s.connected], "reconnect")
 		case "count":
 			result = capacitySeats(c.Devices)
 		default:
@@ -78,10 +86,27 @@ func waveFor(ds []*device, op string) Map {
 	return phase(op, [][]job{jobs})
 }
 
+// Sequence zero establishes seats. Subsequent waves submit one independent
+// administrative renewal per twenty heartbeats, rotating the cohort each time.
+func (s *shard) mixed(sequence int) Map {
+	jobs := make([]job, 0, s.connected+s.connected/20)
+	for _, d := range s.devices[:s.connected] {
+		if sequence > 0 && (d.index+sequence)%20 == 0 {
+			jobs = append(jobs, job{d: d, op: "renew", renewID: fmt.Sprintf("r-%d-%d", sequence, d.index)})
+		}
+		jobs = append(jobs, job{d: d, op: "heartbeat"})
+	}
+	return phase("mixed", [][]job{jobs})
+}
+
 func (s *shard) prepare(total int) Map {
 	// Assign a whole HTTPS/WSS/MQTT triplet to each shard in turn.
 	n := 3 * ((total/3 + cfg.Shards - 1 - cfg.Shard) / cfg.Shards)
-	if total <= 0 || total > cfg.Devices || total%3 != 0 || n == 0 {
+	// The 10,000-device soak also needs a partial final triplet.
+	if (total/3)%cfg.Shards == cfg.Shard {
+		n += total % 3
+	}
+	if total <= 0 || total > cfg.Devices || n == 0 {
 		log.Fatal("invalid device count")
 	}
 	for s.connected > n {

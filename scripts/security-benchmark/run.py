@@ -66,10 +66,10 @@ def gateway_ready(port):
         return False
 
 
-def fixture(root, count):
+def fixture(root, count, days=1):
     # Use a fresh test certificate, application, ACL and credential set on each invocation.
     sp.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-subj", "/CN=127.0.0.1",
-            "-addext", "subjectAltName=IP:127.0.0.1", "-days", "1", "-out", "cert.pem", "-keyout", "key.pem"],
+            "-addext", "subjectAltName=IP:127.0.0.1", "-days", str(days), "-out", "cert.pem", "-keyout", "key.pem"],
            check=True, cwd=root, stderr=sp.DEVNULL)
     passwords = {f"d{i:05d}": secrets.token_hex(18) for i in range(2, count, 3)}
     server_pass = secrets.token_hex(32)

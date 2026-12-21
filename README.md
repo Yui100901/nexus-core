@@ -2,9 +2,15 @@
 
 面向订阅制软件和设备的自托管授权服务。Go 服务端用本地 SQLite 保存产品、版本、License、设备绑定和操作记录。Vue 管理台负责发证、续期、换机、在线管理及可选的远程控制。
 
-适合按使用时长、绑定设备数和同时在线数售卖的软件。支付系统完成收款后，由你的业务后端调用续期接口。当前使用单管理员令牌，未提供支付网关、终端用户账户、租户隔离或离线授权。
+适合按使用时长、绑定设备数和同时在线数售卖的软件。支付系统完成收款后，由你的业务后端调用续期接口。当前使用单管理员令牌，未提供支付网关、终端用户账户、租户隔离或长期离线授权。
 
 正式部署请先阅读[生产启动检查](docs/production-config.md)和[定时备份与隔离恢复](docs/backup.md)。开发示例仅供本机试用。
+
+## 最小设备接入
+
+发布软件时带上产品的**公开配置**、服务地址和版本。每台设备首次激活只要求用户输入 License。Go 程序调用 [secureclient.Run](secureclient/client.go) 或运行[持续心跳示例](examples/secure-access/README.md)。它自动保管设备签名身份与短期会话，负责签名、加密、响应校验和断线退避。正常重启无需再次输入 License。使用最新回调的 `Status.Active()` 控制功能开关，不能永久记住第一次成功。
+
+应用签名和解密私钥留在服务器。设备密钥由设备自己生成。请勿把管理令牌、通用私钥或可直接使用的 License 打包分发。远程设备需使用受信任的 HTTPS、WSS 或 MQTT TLS。断网默认暂停，可选择[短时宽限](docs/grace.md)。
 
 ## 从这里开始
 
@@ -14,6 +20,7 @@
 | 发证、续费、换机、调整套餐、封禁或强制下线 | [管理台操作手册](docs/admin-guide.md) |
 | 为每个应用配置密钥、启用设备证书和加密心跳 | [作者后台](docs/author-security.md) · [消息格式](docs/secure-wire.md) · [紧凑编码](docs/secure-wire-v2.md) · [三协议 Go 示例](examples/secure-access/README.md) |
 | 设备使用硬件私钥、设置专用证书签发机构 | [TPM 与设备证明](docs/hardware-identity.md) |
+| 监控上线状态、模拟大规模掉线重连 | [探针和告警](docs/observability.md) · [长稳测试](scripts/security-benchmark/soak.md) |
 | 评估加密开销 | [三协议混合压测](scripts/security-benchmark/README.md) · [在线容量阶梯](scripts/security-benchmark/capacity.md) · [分段计时](docs/access-timing.md) |
 | 给自己的程序接入订阅 | [协议与接入选择](docs/protocols.md) · [HTTP](docs/api-examples.md) · [原生 WebSocket](docs/native-access.md) · [原生 MQTT](docs/mqtt-access.md) |
 | 部署服务、升级旧库、验证备份或排查故障 | [部署与维护](docs/operations.md) · [SQLite 配置](docs/sqlite.md) |
