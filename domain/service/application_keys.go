@@ -113,16 +113,39 @@ func saveKeys(id string, keys secureaccess.Keys) error {
 
 var keyCache sync.Map // trusted public profile -> immutable in-process private keys
 
+// ValidateApplicationKeys checks the actual files, ignoring any earlier
+// cache entries. Never try to disable authentication or regenerate lost keys.
+func ValidateApplicationKeys(db *gorm.DB) error {
+	var applications []model.AccessApplication
+	if err := db.Find(&applications).Error; err != nil {
+		return errors.New("cannot read production application profiles")
+	}
+	for _, app := range applications {
+		if _, err := readKeys(applicationProfile(app)); err != nil {
+			return errors.New("missing or mismatched production application keys")
+		}
+	}
+	return nil
+}
+
 func loadKeys(p secureaccess.Profile) (secureaccess.Keys, error) {
+	if v, ok := keyCache.Load(p); ok {
+		return v.(secureaccess.Keys), nil
+	}
+	keys, err := readKeys(p)
+	if err == nil {
+		keyCache.Store(p, keys)
+	}
+	return keys, err
+}
+
+func readKeys(p secureaccess.Profile) (secureaccess.Keys, error) {
 	var keys secureaccess.Keys
 	if len(p.AppKey) != 32 {
 		return keys, secureaccess.ErrInvalid
 	}
 	if _, err := hex.DecodeString(p.AppKey); err != nil {
 		return keys, secureaccess.ErrInvalid
-	}
-	if v, ok := keyCache.Load(p); ok {
-		return v.(secureaccess.Keys), nil
 	}
 	path := filepath.Join(keyDir(), p.AppKey+".key")
 	info, err := os.Lstat(path)
@@ -146,7 +169,6 @@ func loadKeys(p secureaccess.Profile) (secureaccess.Keys, error) {
 	if keys.Profile(p.ProductID, p.AppKey) != p {
 		return secureaccess.Keys{}, secureaccess.ErrInvalid
 	}
-	keyCache.Store(p, keys)
 	return keys, nil
 }
 

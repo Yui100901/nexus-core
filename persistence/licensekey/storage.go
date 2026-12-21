@@ -71,6 +71,26 @@ func Hint(value string) string {
 	return displayHint(value)
 }
 
+// VerifyExisting checks deployment identity before the first schema write.
+// Only Enable can migrate an old database or enroll a fresh key.
+func VerifyExisting(db *gorm.DB, path string) error {
+	key, err := readKey(path)
+	if err != nil {
+		return errors.New("invalid production License HMAC file")
+	}
+	var got string
+	p := protector{key: key}
+	if err := db.Raw("SELECT verifier FROM license_key_protection WHERE id=1").Row().Scan(&got); err != nil ||
+		!p.matchesVerifier(got) || !db.Migrator().HasTable("license") {
+		return errors.New("production database is uninitialized or has an incorrect License HMAC key")
+	}
+	return nil
+}
+
+func (p *protector) matchesVerifier(got string) bool {
+	return hmac.Equal([]byte(got), []byte(p.digest("license-key-verifier/v1")))
+}
+
 // Enable migrates a database once. Call after schema setup, before starting
 // any request handlers. No plaintext fallback is allowed on startup failure.
 func Enable(db *gorm.DB, path string) error {
@@ -120,8 +140,8 @@ func (p *protector) Initialize(db *gorm.DB) error {
 			return fmt.Errorf("load License HMAC key: %w", err)
 		}
 		p.key = key
-		verify := p.digest("license-key-verifier/v1")
 		if first {
+			verify := p.digest("license-key-verifier/v1")
 			if err := p.migrate(tx); err != nil {
 				return err
 			}
@@ -133,7 +153,7 @@ func (p *protector) Initialize(db *gorm.DB) error {
 			if err := tx.Raw("SELECT verifier FROM license_key_protection WHERE id=1").Scan(&got).Error; err != nil {
 				return err
 			}
-			if !hmac.Equal([]byte(got), []byte(verify)) {
+			if !p.matchesVerifier(got) {
 				return errors.New("incorrect License HMAC key")
 			}
 		}

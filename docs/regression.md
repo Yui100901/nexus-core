@@ -76,3 +76,15 @@ NEXUS_SEAT_MODE=database go test -mod=readonly -count=1 -run '^TestSecure' ./api
 另按 [Mosquitto 集成](mqtt-integration.md)运行完整的 `TestMQTTBrokerEndToEnd`。其中 `Secure` 子测试验证真实 Broker 上的注册和心跳密文。管理台切换产品前先按[作者指南](author-security.md)准备独立授权，验证强制下线、设备恢复及轮换。切勿使用生产密钥做回归。
 
 [TPM 签名与设备证明](hardware-identity.md)包含独立的模拟和实机回归步骤。按[混合压测说明](../scripts/security-benchmark/README.md)可在隔离测试机对同一个 SQLite 配置、设备数、TLS 版本和协议分配做前后对照。压测使用软件密钥，硬件签名延迟应在目标设备另测。
+
+
+## 生产启动与恢复验收
+
+在隔离的 Linux 测试机上按[备份说明](backup.md)准备 Python 依赖。以下命令只为测试创建临时库和密钥。异常退出测试会强制终止它创建的子进程。核对 Go 测试输出中真实运行的用例，使用独立目录避免覆盖已有程序。
+
+```bash
+work=$(mktemp -d)
+go test -race -count=1 -v . ./api -run 'Production|Crash|Kill'
+go build -mod=readonly -o "$work/nexus-core" .
+python3 -B scripts/backup_test.py --service "$work/nexus-core"
+```
