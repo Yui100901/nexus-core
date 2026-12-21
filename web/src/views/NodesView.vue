@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { Ban, Edit3, Link2, Play, Plus, PowerOff, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, X } from 'lucide-vue-next';
-import { api, controlEnabled } from '../api/client';
+import { api, controlEnabled, isManager, canOperate } from '../api/client';
 import type { ControlCommandData, NodeCapabilityData, NodeData } from '../api/types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import JsonEditor from '../components/JsonEditor.vue';
@@ -336,7 +336,7 @@ onMounted(loadNodes);
         <h1>节点管理</h1>
         <p>围绕节点列表维护元数据、绑定关系、封禁状态和强制下线状态。</p>
       </div>
-      <button class="primary-button" type="button" @click="showCreate = !showCreate">
+      <button v-if="isManager" class="primary-button" type="button" @click="showCreate = !showCreate">
         <Plus :size="16" />
         新增节点
       </button>
@@ -396,13 +396,13 @@ onMounted(loadNodes);
             <td>{{ controlEnabled ? nodeServiceCounts[node.id] || 0 : '未启用' }}</td>
             <td><code>{{ node.metadata || '{}' }}</code></td>
             <td>
-              <div class="button-row wrap">
-                <button class="secondary-button" type="button" @click="openNodeDialog(node)"><Edit3 :size="15" /> 编辑</button>
+              <div v-if="canOperate" class="button-row wrap">
+                <button v-if="isManager" class="secondary-button" type="button" @click="openNodeDialog(node)"><Edit3 :size="15" /> 编辑</button>
                 <button v-for="action in actionsFor(node)" :key="action.key" :class="action.style" type="button"
                   :disabled="statusBusy" @click="changeStatus(node, action.key)">
                   <component :is="action.icon" :size="15" /> {{ action.label }}
                 </button>
-                <button class="danger-button" type="button" @click="confirmDeleteNode(node)"><Trash2 :size="15" /> 删除</button>
+                <button v-if="isManager" class="danger-button" type="button" @click="confirmDeleteNode(node)"><Trash2 :size="15" /> 删除</button>
               </div>
             </td>
           </tr>

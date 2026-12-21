@@ -14,7 +14,7 @@ import {
   UploadCloud,
   X,
 } from 'lucide-vue-next';
-import { api } from '../api/client';
+import { api, isManager } from '../api/client';
 import type { ProductData, ProductStatus, ProductVersionData, ReleasePlan } from '../api/types';
 import AccessSecurityDialog from '../components/AccessSecurityDialog.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
@@ -293,7 +293,7 @@ onMounted(loadProducts);
         <h1>产品管理</h1>
         <p>管理产品、接入密钥、版本发布和最低支持版本。</p>
       </div>
-      <button class="primary-button" type="button" @click="openProductDialog()">
+      <button v-if="isManager" class="primary-button" type="button" @click="openProductDialog()">
         <Plus :size="16" />
         新增产品
       </button>
@@ -348,10 +348,10 @@ onMounted(loadProducts);
               <td>{{ product.versions?.length || 0 }}</td>
               <td>{{ product.description || '-' }}</td>
               <td>
-                <div class="button-row wrap">
+                <div v-if="isManager" class="button-row wrap">
                   <button class="secondary-button" type="button" @click="openProductDialog(product)"><Edit3 :size="15" /> 编辑</button>
                   <button class="secondary-button" type="button" @click="secureProduct = product"><ShieldCheck :size="15" /> 接入密钥</button>
-                  <button class="primary-button" type="button" @click="openCreateVersion(product)"><UploadCloud :size="15" /> 新增版本</button>
+                  <button v-if="isManager" class="primary-button" type="button" @click="openCreateVersion(product)"><UploadCloud :size="15" /> 新增版本</button>
                   <button class="danger-button" type="button" @click="confirmDeleteProduct(product)"><Trash2 :size="15" /> 删除</button>
                 </div>
               </td>
@@ -360,7 +360,7 @@ onMounted(loadProducts);
               <td colspan="7">
                 <div class="nested-head">
                   <strong>{{ product.name }} 的版本</strong>
-                  <button class="primary-button" type="button" @click="openCreateVersion(product)"><Plus :size="15" /> 新增版本</button>
+                  <button v-if="isManager" class="primary-button" type="button" @click="openCreateVersion(product)"><Plus :size="15" /> 新增版本</button>
                 </div>
                 <table class="nested-table">
                   <thead>
@@ -390,7 +390,7 @@ onMounted(loadProducts);
                       </td>
                       <td>{{ version.description || '-' }}</td>
                       <td>
-                        <div class="button-row wrap">
+                        <div v-if="isManager" class="button-row wrap">
                           <button class="primary-button" type="button" :disabled="!canRelease(version)" @click="releaseNow(product, version)"><CheckCircle2 :size="15" /> 发布</button>
                           <button class="secondary-button" type="button" :disabled="!canRelease(version)" @click="openScheduleRelease(product, version)"><CalendarClock :size="15" /> 定时</button>
                           <button class="secondary-button" type="button" :disabled="!canSetMinVersion(version)" @click="setMinVersion(product, version)"><ShieldCheck :size="15" /> 最低</button>

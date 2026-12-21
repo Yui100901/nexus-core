@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref } from 'vue';
 import { RouterLink, RouterView, useRoute } from 'vue-router';
 import {
   Activity,
@@ -16,7 +16,9 @@ import {
 import {
   activeApiBase, credentialsAllowed, getApiBase, invalidateApiClient, setApiBase, api,
   getAdminToken, setAdminToken, clearAdminToken, adminReady, controlEnabled,
+  adminName, adminRole, isManager, otpPrompt,
 } from './api/client';
+import AdminOTP from './components/AdminOTP.vue';
 import ToastHost from './components/ToastHost.vue';
 import { notifyError, notifySuccess } from './composables/useToast';
 
@@ -38,6 +40,10 @@ const navItems = [
   { to: '/access-lab', label: '接入调试', icon: PlugZap },
   { to: '/audit', label: '审计', icon: ClipboardList },
 ];
+
+const roleLabels = { viewer: '只读', operator: '运营', admin: '管理员' };
+const restricted = ['/audit', '/control', '/access-lab'];
+const visibleNav = computed(() => navItems.filter(item => isManager.value || !restricted.includes(item.to)));
 
 function reloadIfChanged() {
   if (switching.value || activeApiBase === getApiBase()) return;
@@ -114,7 +120,7 @@ void login(getAdminToken());
       </div>
 
       <nav class="nav-list">
-        <RouterLink v-for="item in navItems" :key="item.to" :to="item.to" class="nav-item">
+        <RouterLink v-for="item in visibleNav" :key="item.to" :to="item.to" class="nav-item">
           <component :is="item.icon" :size="18" />
           <span>{{ item.label }}</span>
         </RouterLink>
@@ -138,6 +144,7 @@ void login(getAdminToken());
             <span></span>
             {{ healthMessage }}
           </div>
+          <span v-if="adminReady && adminName">{{ adminName }} · {{ roleLabels[adminRole] }}</span>
           <button v-if="adminReady" type="button" class="secondary-button" @click="clearAdminToken">退出管理</button>
         </div>
       </header>
@@ -159,6 +166,9 @@ void login(getAdminToken());
           </button>
         </form>
       </section>
+      <section v-else-if="!isManager && restricted.includes(route.path)" class="page">
+        <p>当前角色无法访问此页面。</p>
+      </section>
       <section v-else-if="route.name === 'control' && !controlEnabled" class="page">
         <h1>节点控制未启用</h1>
         <p>当前服务已关闭远程控制，其他管理功能仍然可用。</p>
@@ -167,6 +177,7 @@ void login(getAdminToken());
       <!-- Reset the public access form and any issued node token on logout. -->
       <RouterView v-else :key="adminReady ? 'admin' : 'guest'" />
     </main>
+    <AdminOTP v-if="otpPrompt" :target="otpPrompt.target" />
     <ToastHost />
   </div>
 </template>

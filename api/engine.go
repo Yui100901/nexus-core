@@ -87,7 +87,13 @@ func health(c *gin.Context) {
 // @Failure 401 {object} api.CommonResponse
 // @Router /admin/session [get]
 func adminSession(c *gin.Context) {
-	Success(c, gin.H{"control_enabled": service.ControlEnabled()})
+	data := gin.H{"control_enabled": service.ControlEnabled()}
+	if value, ok := c.Get("admin_identity"); ok {
+		u := value.(*adminUser)
+		data["name"], data["role"], data["otp_writes"] = u.name, u.role, len(u.seed) > 0
+		data["control_enabled"] = u.role == "admin" && service.ControlEnabled()
+	}
+	Success(c, data)
 }
 
 func init() {

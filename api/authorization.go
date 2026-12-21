@@ -1,10 +1,9 @@
 package api
 
 import (
-	"crypto/subtle"
 	"net/http"
-	"os"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -14,7 +13,7 @@ import (
 // Use the matched route template, never a caller-provided URL prefix. All new
 // handlers, including compatibility aliases, require admin access by default.
 func authorizeRequests() gin.HandlerFunc {
-	admin := strings.TrimSpace(os.Getenv("NEXUS_ADMIN_TOKEN"))
+	admins := loadAdmins()
 	return func(c *gin.Context) {
 		path := c.FullPath()
 		route := c.Request.Method + " " + path
@@ -30,7 +29,7 @@ func authorizeRequests() gin.HandlerFunc {
 			unauthorized(c)
 			return
 		}
-		isAdmin := admin != "" && subtle.ConstantTimeCompare([]byte(admin), []byte(token)) == 1
+		user := admins.identity(token)
 		control := path == "/licenses/:id/service-scope" || strings.HasPrefix(path, "/control-") || strings.HasPrefix(path, "/node-capabilities") || strings.HasPrefix(path, "/node-control/")
 		if control && !service.ControlEnabled() {
 			c.Abort()
@@ -39,7 +38,7 @@ func authorizeRequests() gin.HandlerFunc {
 		}
 		switch route {
 		case "POST /node-capabilities", "POST /control-commands/:id/complete", "GET /node-control/ws":
-			if isAdmin {
+			if user != nil {
 				c.Abort()
 				Forbidden(c, "node identity required")
 				return
@@ -52,7 +51,7 @@ func authorizeRequests() gin.HandlerFunc {
 			}
 			c.Request = c.Request.WithContext(ctx)
 		default:
-			if !isAdmin {
+			if user == nil {
 				if strings.HasPrefix(token, service.NodeTokenPrefix) {
 					c.Abort()
 					Forbidden(c, "administrator identity required")
@@ -61,7 +60,21 @@ func authorizeRequests() gin.HandlerFunc {
 				}
 				return
 			}
-			c.Request = c.Request.WithContext(service.WithAuditOperator(c.Request.Context(), "admin"))
+			operator := "admin"
+			if user.name != "" {
+				if !user.allows(route) {
+					c.Abort()
+					Forbidden(c, "当前角色没有此权限")
+					return
+				}
+				if c.Request.Method != http.MethodGet && route != "POST /licenses/lookup" && !user.requireOTP(c, time.Now()) {
+					c.Abort()
+					return
+				}
+				operator += ":" + user.name
+				c.Set("admin_identity", user)
+			}
+			c.Request = c.Request.WithContext(service.WithAuditOperator(c.Request.Context(), operator))
 		}
 		c.Next()
 	}
