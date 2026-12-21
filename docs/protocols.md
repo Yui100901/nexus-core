@@ -1,5 +1,7 @@
 # 设备接入与协议选择
 
+希望以最少代码维护设备在线时，先看[一条命令与一个 Go 调用](../examples/secure-access/README.md)。应用只持有公开配置。License 首次输入，后续正常心跳由设备密钥及短期会话完成。自行实现时同样需要校验响应、授权截止和[失败处理](heartbeat-client.md)。
+
 > 启用[应用密钥与设备认证](author-security.md)后，注册、激活、续会话和心跳均须使用[加密消息](secure-wire.md)。以下直接发送 Key 或会话的接入方式仅适用于兼容产品。三协议可运行示例见 [secure-access](../examples/secure-access/README.md)。
 
 只做订阅校验时，可选择 HTTPS、原生 WebSocket 或 MQTT。需要从服务端发起操作时，再按设备网络条件选择一种控制协议。一个节点可以为不同服务分别选择协议。对同一绑定的同一服务再次上报能力会改写上次的选择。

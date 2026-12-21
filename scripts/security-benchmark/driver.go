@@ -143,27 +143,28 @@ type grant struct {
 	Key string `json:"license_key"`
 }
 type reply struct {
-	Interval  int       `json:"heartbeat_interval"`
-	ProductID uint      `json:"product_id"`
-	LicenseID uint      `json:"license_id"`
-	NodeID    uint      `json:"node_id"`
-	Session   string    `json:"session_token"`
-	Online    bool      `json:"online"`
-	Mask      string    `json:"feature_mask"`
-	Expiry    time.Time `json:"expired_at"`
-	Bound     bool      `json:"binding_established"`
+	SessionExpires time.Time `json:"session_expires_at"`
+	Interval       int       `json:"heartbeat_interval"`
+	ProductID      uint      `json:"product_id"`
+	LicenseID      uint      `json:"license_id"`
+	NodeID         uint      `json:"node_id"`
+	Session        string    `json:"session_token"`
+	Online         bool      `json:"online"`
+	Mask           string    `json:"feature_mask"`
+	Expiry         time.Time `json:"expired_at"`
+	Bound          bool      `json:"binding_established"`
 }
 type device struct {
-	index                   int
-	name, protocol, session string
-	grant                   grant
-	node                    uint
-	ws                      *websocket.Conn
-	broker                  mqtt.Client
-	inbox                   chan []byte
-	secure                  *secureDevice
-	sent, received          int
-	lastResponse            time.Time
+	index                      int
+	name, protocol, session    string
+	grant                      grant
+	node                       uint
+	ws                         *websocket.Conn
+	broker                     mqtt.Client
+	inbox                      chan []byte
+	secure                     *secureDevice
+	sent, received             int
+	lastResponse, sessionUntil time.Time
 }
 
 func (d *device) open() error {
@@ -176,7 +177,9 @@ func (d *device) open() error {
 		}
 		d.ws = ws
 	case "mqtts":
-		d.inbox = make(chan []byte, 8)
+		// Replies from an old subscription must never enter a new connection.
+		inbox := make(chan []byte, 8)
+		d.inbox = inbox
 		opt := mqtt.NewClientOptions().AddBroker("ssl://" + local(cfg.BrokerPort)).SetUsername(d.name).SetPassword(cfg.Passwords[d.name]).SetProtocolVersion(4).SetClientID("bench-" + d.name).SetCleanSession(true).SetAutoReconnect(false).SetOrderMatters(true).SetWriteTimeout(6 * time.Second).SetConnectTimeout(8 * time.Second)
 		opt.SetCustomOpenConnectionFn(func(u *url.URL, _ mqtt.ClientOptions) (net.Conn, error) {
 			td := tls.Dialer{NetDialer: &net.Dialer{Timeout: 6 * time.Second}, Config: tlsConfig}
@@ -191,7 +194,7 @@ func (d *device) open() error {
 		tok = d.broker.Subscribe(topic, 1, func(_ mqtt.Client, m mqtt.Message) {
 			if m.Qos() == 1 && !m.Retained() && m.Topic() == topic {
 				select {
-				case d.inbox <- m.Payload():
+				case inbox <- m.Payload():
 				default:
 				}
 			}
@@ -200,7 +203,11 @@ func (d *device) open() error {
 			return errors.New("mqtt subscribe failed")
 		}
 	case "https":
-		_, err := call("/health", nil, "")
+		raw, err := call("/health", nil, "")
+		if err != nil {
+			return err
+		}
+		_, err = decode(raw, "", "")
 		return err
 	}
 	return nil
@@ -297,6 +304,13 @@ func (d *device) access(op string) error {
 	if r.NodeID == 0 || r.LicenseID != d.grant.ID || r.ProductID != 1 || r.Mask != "tier.pro" || !r.Expiry.After(time.Now()) {
 		return errors.New("entitlement mismatch")
 	}
+	if cfg.Shards > 0 {
+		// A successful signed heartbeat must refresh the idle timeout.
+		if !r.SessionExpires.After(time.Now()) || !r.SessionExpires.After(d.sessionUntil) {
+			return errors.New("session expired or not refreshed")
+		}
+		d.sessionUntil = r.SessionExpires
+	}
 	if op == "heartbeat" {
 		if !r.Online || r.NodeID != d.node {
 			return errors.New("missing or mismatched seat")
@@ -347,7 +361,11 @@ func (j job) execute(phase string) sample {
 		}
 	} else {
 		j.d.sent, j.d.received = 0, 0
-		if j.op == "connect" {
+		if j.op == "reconnect" {
+			j.d.close()
+			j.d.ws, j.d.broker = nil, nil
+			err = j.d.open()
+		} else if j.op == "connect" {
 			err = j.d.open()
 		} else {
 			err = j.d.access(j.op)

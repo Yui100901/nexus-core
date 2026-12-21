@@ -763,6 +763,36 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/api.CommonResponse'
+  /metrics:
+    get:
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: string
+      summary: Prometheus access, SQLite and runtime metrics
+      tags:
+      - system
+  /readyz:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/api.CommonResponse'
+      summary: SQLite authorization readiness
+      tags:
+      - system
+schemes:
+- http
   /health:
     get:
       produces:

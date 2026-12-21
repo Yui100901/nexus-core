@@ -186,3 +186,19 @@ func TestTPMSign(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAttestationDeadline(t *testing.T) {
+	ca, signer := anchorFixture(t)
+	k := key(t)
+	pub := encodePublic(t, k.Public())
+	for _, offset := range []time.Duration{-time.Hour, time.Hour} {
+		c := leaf()
+		c.NotAfter = ca.NotAfter.Add(offset)
+		cert := issue(t, c, ca, k.Public(), signer)
+		deadline, err := VerifyWithDeadline(cert, pub, 12, "desktop-α")
+		expected := ca.NotAfter.Add(min(0, offset)).Truncate(time.Second)
+		if err != nil || !deadline.Equal(expected) {
+			t.Fatalf("deadline %v, expected %v: %v", deadline, expected, err)
+		}
+	}
+}

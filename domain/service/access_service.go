@@ -9,6 +9,7 @@ import (
 	"nexus-core/monitor"
 	"nexus-core/persistence/licensekey"
 	"nexus-core/persistence/model"
+	"nexus-core/secureaccess"
 	"time"
 
 	"gorm.io/gorm"
@@ -33,6 +34,7 @@ type AutoBindResult struct {
 
 // HeartbeatResult 携带本次准入使用的授权快照，空掩码也必须返回。
 type HeartbeatResult struct {
+	OfflineGrace       *secureaccess.Grace    `json:"offline_grace,omitempty"`
 	SessionExpiresAt   *time.Time             `json:"session_expires_at,omitempty"`
 	NodeID             uint                   `json:"node_id"`
 	LicenseID          uint                   `json:"license_id"`

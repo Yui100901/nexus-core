@@ -21,10 +21,11 @@ import (
 type proofKey struct{}
 
 type deviceProof struct {
-	profile secureaccess.Profile
-	keys    secureaccess.Keys
-	opened  *secureaccess.Opened
-	cert    secureaccess.Certificate
+	profile           secureaccess.Profile
+	keys              secureaccess.Keys
+	opened            *secureaccess.Opened
+	cert              secureaccess.Certificate
+	attestationExpiry time.Time
 }
 
 func proofOf(ctx context.Context) *deviceProof {
@@ -82,9 +83,11 @@ func verifyDeviceProof(ctx context.Context, productID uint, deviceCode string) e
 		return invalidDevice()
 	}
 	req := p.opened.Request
-	if err := deviceidentity.Verify(req.Attestation, p.opened.DevicePublic, productID, deviceCode); err != nil {
+	deadline, err := deviceidentity.VerifyWithDeadline(req.Attestation, p.opened.DevicePublic, productID, deviceCode)
+	if err != nil {
 		return invalidDevice()
 	}
+	p.attestationExpiry = deadline
 	if req.Certificate != "" {
 		cert, err := p.opened.VerifyCertificate(p.profile)
 		if err != nil || cert.DevicePublic != p.opened.DevicePublic {

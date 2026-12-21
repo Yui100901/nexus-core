@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,7 +120,7 @@ func (c *AccessController) secureHTTP(ctx *gin.Context) {
 
 // The only permissible cleartext responses are failures before a trusted reply
 // key is available, overload and unrecoverable errors. Never expose raw results.
-func (c *AccessController) executeSecure(ctx context.Context, f accessFrame) accessReply {
+func (c *AccessController) executeSecure(ctx context.Context, f accessFrame) (reply accessReply) {
 	timing := c.gate.timing
 	var sample accessSample
 	if timing != nil {
@@ -127,9 +129,17 @@ func (c *AccessController) executeSecure(ctx context.Context, f accessFrame) acc
 		defer func() { timing.add(sample, time.Now()) }()
 	}
 	if !c.gate.acquire(ctx) {
+		c.gate.stats.rejected.Add(1)
 		return f.reply(accessOverloaded())
 	}
-	defer func() { <-c.gate.active }()
+	code := 0
+	defer func() {
+		<-c.gate.active
+		if reply.sealed == nil {
+			code = reply.Code
+		}
+		c.gate.stats.record(code)
+	}()
 	if timing != nil {
 		sample.enter = time.Now()
 	}
@@ -157,6 +167,7 @@ func (c *AccessController) executeSecure(ctx context.Context, f accessFrame) acc
 	if err != nil {
 		return f.failure(service.ErrInternal("protect secure reply"))
 	}
+	code = res.Code
 	return accessReply{sealed: b}
 }
 
@@ -180,7 +191,7 @@ func (c *AccessController) runSecure(ctx context.Context, r secureaccess.Request
 			return nil, service.ErrBadRequest("invalid device identity")
 		}
 		if r.Op == "heartbeat" {
-			return c.as.SecureHeartbeat(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode)
+			return c.as.SecureHeartbeatWithGrace(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, c.offlineGrace)
 		}
 		if err := service.AcceptProof(ctx, cmd.ProductID, cmd.DeviceCode); err != nil {
 			return nil, err
@@ -189,4 +200,17 @@ func (c *AccessController) runSecure(ctx context.Context, r secureaccess.Request
 	default:
 		return nil, service.ErrBadRequest("invalid secure operation")
 	}
+}
+
+// Validate the optional allowance at route setup, before opening a listener.
+func configuredOfflineGrace() time.Duration {
+	value, ok := os.LookupEnv("NEXUS_OFFLINE_GRACE_SECONDS")
+	if !ok {
+		return 0
+	}
+	seconds, err := strconv.ParseUint(value, 10, 16)
+	if err != nil || time.Duration(seconds)*time.Second > secureaccess.MaxGrace {
+		panic("NEXUS_OFFLINE_GRACE_SECONDS must be an integer between 0 and 120")
+	}
+	return time.Duration(seconds) * time.Second
 }

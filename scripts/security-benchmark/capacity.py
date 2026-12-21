@@ -120,21 +120,24 @@ def save(a, result):
     os.replace(tmp, a.output)
 
 
-def capacity(a, work, stack, service, driver, result):
-    service_port, broker_port, *gateways = ports(2 + a.shards)
-    total = a.levels[-1]
-    passwords, broker_password = fixture(work, total)
+def configure(work, total, service_port, broker_port, days=1, production=False):
+    """Keep the soak and capacity tests on the same TLS, broker and seat settings."""
+    passwords, broker_password = fixture(work, total, days)
     env = {k: v for k, v in os.environ.items() if not k.startswith("NEXUS_")}
     env.update(SSL_CERT_FILE=str(work / "cert.pem"), GIN_MODE="release", GOMEMLIMIT="800MiB")
     (work / "broker.conf").write_text(
         f"listener {broker_port} 127.0.0.1\nallow_anonymous false\npassword_file users\nacl_file acl\n"
         "certfile cert.pem\nkeyfile key.pem\ntls_version tlsv1.3\nretain_available false\n"
         "persistence false\nmessage_size_limit 16384\nmax_inflight_messages 128\nconnection_messages false\n")
-    broker = launch(stack, work, "mqtt", ["mosquitto", "-c", "broker.conf"], env, a.broker_cpu, 1)
-    ready(broker, lambda: "running" in (work / "mqtt.log").read_text(), "broker")
+    db = work / "fixture.db"
+    if production:
+        data = work / "data"
+        data.mkdir(mode=0o700)
+        (data / "access-keys").mkdir(mode=0o700)
+        db = data / "fixture.db"
     config = {"port": service_port, "auto_open_browser": False, "swagger_enabled": False,
               "db_list": {"default_db_name": "test", "connect_list": [
-                  {"name": "test", "db_type": "sqlite", "db_path": "./fixture.db", "max_open_conns": 1,
+                  {"name": "test", "db_type": "sqlite", "db_path": str(db) if production else "./fixture.db", "max_open_conns": 1,
                    "max_idle_conns": 1, "conn_max_lifetime": 30}]},
               "mqtt_access": {"enabled": True, "broker_url": f"ssl://127.0.0.1:{broker_port}", "username": "server"}}
     (work / "config-dev.yml").write_text(json.dumps(config))
@@ -142,8 +145,14 @@ def capacity(a, work, stack, service, driver, result):
     server_env = dict(env, NEXUS_ADMIN_TOKEN=admin, NEXUS_CONTROL_ENABLED="false", NEXUS_SEAT_MODE="memory",
                       NEXUS_MQTT_ACCESS_PASSWORD=broker_password, NEXUS_TRANSPORT="proxy",
                       NEXUS_ACCESS_CONCURRENCY="4", NEXUS_ACCESS_QUEUE_SIZE="1024", NEXUS_ACCESS_QUEUE_TIMEOUT_MS="8000")
-    server = launch(stack, work, "service", [service], server_env, a.server_cpu, 3)
-    ready(server, lambda: "MQTT access subscribed" in (work / "service.log").read_text(), "service")
+    if production:
+        server_env.update(NEXUS_PRODUCTION="true", NEXUS_ACCESS_KEY_DIR=str(data / "access-keys"),
+                          NEXUS_LICENSE_HMAC_FILE=str(data / "license-hmac.key"))
+    return env, server_env, db, passwords
+
+
+def start_clients(a, work, stack, driver, total, service_port, broker_port, gateways,
+                  server, env, admin, passwords):
     drivers, proxies = [], []
     for i, port in enumerate(gateways):
         part = work / str(i)
@@ -163,6 +172,19 @@ def capacity(a, work, stack, service, driver, result):
                         env=dict(env, GOMAXPROCS="3"), stdin=sp.PIPE, stdout=sp.PIPE, stderr=err)
         stack.callback(stop, proc)
         drivers.append(proc)
+    return drivers, proxies
+
+
+def capacity(a, work, stack, service, driver, result):
+    service_port, broker_port, *gateways = ports(2 + a.shards)
+    total = a.levels[-1]
+    env, server_env, db, passwords = configure(work, total, service_port, broker_port)
+    broker = launch(stack, work, "mqtt", ["mosquitto", "-c", "broker.conf"], env, a.broker_cpu, 1)
+    ready(broker, lambda: "running" in (work / "mqtt.log").read_text(), "broker")
+    server = launch(stack, work, "service", [service], server_env, a.server_cpu, 3)
+    ready(server, lambda: "MQTT access subscribed" in (work / "service.log").read_text(), "service")
+    drivers, proxies = start_clients(a, work, stack, driver, total, service_port, broker_port,
+                                     gateways, server, env, server_env["NEXUS_ADMIN_TOKEN"], passwords)
     profile = rpc(work, drivers[:1], "profile")[0]
     active = largest = 0
     last_start = 0
@@ -209,7 +231,7 @@ def capacity(a, work, stack, service, driver, result):
 
     bound = search(a.levels, a.resolution, probe)
     result.pop("current", None)
-    result["database"] = sqlite_snapshot(work / "fixture.db")
+    result["database"] = sqlite_snapshot(db)
     if not result["database"]["bound"] == result["database"]["activated"] == largest:
         raise Limit("inconsistent binding or activation counts")
     for p in drivers:

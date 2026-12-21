@@ -1,4 +1,4 @@
-package main
+package secureclient
 
 import (
 	"bytes"
@@ -37,7 +37,7 @@ func testDeviceLifecycle(t *testing.T, compact bool) {
 		t.Fatal(err)
 	}
 	c := client{
-		compact: compact,
+		compact: compact, licenseKey: "test-license-key", grant: "one-use-grant",
 		profile: keys.Profile(3, strings.Repeat("a", 32)),
 		signer:  signer,
 		id:      identity{DeviceCode: "test", ProductID: 3, VersionCode: "1.0.0"},
@@ -183,7 +183,7 @@ func TestLocalProtection(t *testing.T) {
 
 func TestEndpoints(t *testing.T) {
 	for _, url := range []string{"http://host/access/secure", "ws://host/access/ws", "tcp://host:1883", "https://example.invalid/access/secure?token=unexpected", "wss://user@example.invalid/access/ws"} {
-		if _, _, err := connect(url, "", ""); err == nil {
+		if _, _, err := connect(t.Context(), url, "", ""); err == nil {
 			t.Fatal("invalid endpoint accepted")
 		}
 	}
@@ -194,7 +194,7 @@ func TestEndpoints(t *testing.T) {
 		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
-	send, closeTransport, err := connect(server.URL+"/access/secure", "", "")
+	send, closeTransport, err := connect(t.Context(), server.URL+"/access/secure", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,4 +215,17 @@ func TestTPMNoFallback(t *testing.T) {
 			t.Fatal("unexpected software key")
 		}
 	}
+}
+
+// Legacy one-shot operation sequence exercised by TestDeviceLifecycle.
+func (c client) verify(dir, op string, s state) error {
+	cert, err := c.prepare(dir, op, &s)
+	if err != nil {
+		return err
+	}
+	r, err := c.send("heartbeat", s)
+	if err != nil {
+		return err
+	}
+	return confirm(dir, &s, cert, r)
 }

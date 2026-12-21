@@ -165,6 +165,7 @@ func TestMQTTBrokerEndToEnd(t *testing.T) {
 	broker := prepareMosquitto(t)
 	t.Run("Access", testMQTTAccess)
 	t.Run("Secure", testSecureBroker)
+	t.Run("SecureClient", testSecureClientBrokerRestart)
 	stop := broker.start(t)
 	mqtt := broker.publisher()
 	s := newSimpleProductScenario(t, 2, 2)
