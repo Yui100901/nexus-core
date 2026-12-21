@@ -68,7 +68,7 @@ go build -mod=readonly ./examples/...
 ## 加密接入回归
 
 ```bash
-go test -mod=readonly -race -count=1 ./secureaccess ./examples/secure-access
+go test -mod=readonly -race -count=1 ./secureaccess ./secureclient ./examples/secure-access
 go test -mod=readonly -race -count=1 -run '^TestSecure' ./api
 NEXUS_SEAT_MODE=database go test -mod=readonly -count=1 -run '^TestSecure' ./api
 ```
@@ -80,11 +80,48 @@ NEXUS_SEAT_MODE=database go test -mod=readonly -count=1 -run '^TestSecure' ./api
 
 ## 生产启动与恢复验收
 
-在隔离的 Linux 测试机上按[备份说明](backup.md)准备 Python 依赖。以下命令只为测试创建临时库和密钥。异常退出测试会强制终止它创建的子进程。核对 Go 测试输出中真实运行的用例，使用独立目录避免覆盖已有程序。
+在隔离的 Linux 测试机上按[备份说明](backup.md)准备 Python 依赖。以下命令只为测试创建临时库和密钥。异常退出测试会强制终止它创建的子进程。TestSQLiteFullRenewalRecovery 在专属数据库上设置页数上限，于审计写入阶段触发真实 SQLITE_FULL。验证授权时长、续期记录和审计均回滚，恢复后相同业务单号只入账一次。此测试无需填满主机磁盘。核对 Go 测试输出中真实运行的用例，使用独立目录避免覆盖已有程序。
 
 ```bash
 work=$(mktemp -d)
-go test -race -count=1 -v . ./api -run 'Production|Crash|Kill'
+go test -race -count=1 -v . ./api ./domain/service -run 'Production|Crash|Kill|SQLiteFull'
 go build -mod=readonly -o "$work/nexus-core" .
 python3 -B scripts/backup_test.py --service "$work/nexus-core"
 ```
+
+
+## 生产脚本回归
+
+在临时 Linux 工作目录、Python 3 环境按[部署脚本](deploy.md)和[备份](backup.md)准备依赖。以下脚本自动创建隔离测试目录，不传生产配置、令牌或真实数据库。部署演练使用测试服务控制器，宿主机的 systemd 仍需单独验收。
+
+```bash
+set -eu
+work=$(mktemp -d)
+go build -mod=readonly -o "$work/nexus-core" .
+python3 -B scripts/backup_test.py --service "$work/nexus-core"
+python3 -B scripts/test_watch.py
+python3 -B scripts/test_retention.py --service "$work/nexus-core"
+python3 -B scripts/test_deploy.py --service "$work/nexus-core" --strict-probe
+python3 -B -m unittest discover -s scripts/security-benchmark
+```
+
+按[真实时间压测](../scripts/security-benchmark/soak.md)另做服务与 Broker 集中重连和多日验证。结果须注明提交、运行时长、成功数、失败数、超期波次和数据库核对状态。硬件密钥模式需在配置专用测试密钥的实机补测。
+
+## 真实服务和客户端验收
+
+使用隔离 Linux 测试主机，禁止来自外部的入站流量，不要在客户主机上执行。两个脚本各自创建空库、一次性管理员身份、密钥和短期测试证书，并在退出时移除临时目录。需要 OpenSSL、Python 3.10+、Playwright Chromium 和已构建的管理台。订阅测试使用服务自带 TLS，临时端口会监听所有网卡，测试流量只发到本机。管理台测试使用本机 TLS 1.3 代理，浏览器仅信任本次测试的临时证书公钥。
+
+```bash
+set -eu
+umask 077
+work=$(mktemp -d)
+go build -mod=readonly -o "$work/server" .
+go build -mod=readonly -o "$work/client" ./examples/secure-access
+(cd web && npm ci --no-audit --no-fund && npm run build)
+python3 -B scripts/production/management.py --server "$work/server" >"$work/management.json"
+python3 -B scripts/production/subscriptions.py --service "$work/server" --client "$work/client" >"$work/subscriptions.json"
+```
+
+- 管理台测试支持 `--dist` 与 `--chromium` 指定静态资源和浏览器可执行文件。核对管理员、只读、运营的权限及真实 TOTP 写入，验证 SQLite 锁定、服务中断和恢复时的探测、告警与审计。普通回归还应单独运行 `web/tests/management.py`。
+- 订阅测试使用一次 License 输入和后续真实定时心跳，服务暂停后验证签名宽限，恢复后核对无重复注册。强退先在服务端释放席位，在线设备下一次心跳收到拒绝后必须停止。另验证旧凭据拒绝、恢复授权、换机、封禁与幂等续期。大约需要三分钟。使用 `--quick` 只跑预检，不能作为完整结果。
+- 检查两条命令退出码和 JSON。临时凭据、证书和日志禁止作为报告上传。数据库、主机电源故障、真实硬件密钥、跨公网和异地灾备仍需按目标部署单独演练。

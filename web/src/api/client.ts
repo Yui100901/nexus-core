@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import type {
   AccessSecurity,
   DeviceGrant,
@@ -62,7 +62,28 @@ const requests = new AbortController();
 const ADMIN_SESSION_KEY = 'nexus-core-admin-session';
 export const adminReady = ref(false);
 export const controlEnabled = ref(false);
+type AdminRole = 'admin' | 'operator' | 'viewer';
+type AdminSession = { control_enabled: boolean; role?: AdminRole; name?: string; otp_writes?: boolean };
+export const adminName = ref('');
+export const adminRole = ref<AdminRole>('admin');
+export const isManager = computed(() => adminRole.value === 'admin');
+export const canOperate = computed(() => adminRole.value !== 'viewer');
+let otpWrites = false;
 let sessionVersion = 0;
+
+export const otpPrompt = shallowRef<{ target: string; resolve: (code?: string) => void }>();
+export function finishOTP(code?: string) {
+  const pending = otpPrompt.value;
+  otpPrompt.value = undefined;
+  pending?.resolve(code);
+}
+
+async function askOTP(target: string) {
+  if (otpPrompt.value) throw new Error('请先完成当前二次验证');
+  const code = await new Promise<string | undefined>(resolve => { otpPrompt.value = { target, resolve }; });
+  if (!code || !/^[0-9]{6}$/.test(code)) throw new Error('已取消二次验证，操作未提交');
+  return code;
+}
 
 export function getAdminToken(): string {
   try {
@@ -78,6 +99,10 @@ export function getAdminToken(): string {
 }
 
 export function clearAdminToken() {
+  finishOTP();
+  adminName.value = '';
+  adminRole.value = 'admin';
+  otpWrites = false;
   sessionVersion++;
   adminReady.value = false;
   controlEnabled.value = false;
@@ -92,8 +117,15 @@ export async function setAdminToken(value: string) {
   const token = value.trim();
   clearAdminToken();
   if (!token) return;
-  const session = await request<{ control_enabled: boolean }>('/admin/session', {}, { role: 'verify', token });
+  const session = await request<AdminSession>('/admin/session', {}, { role: 'verify', token });
   if (typeof session.control_enabled !== 'boolean') throw new Error('无法验证管理员身份，请核对服务端版本');
+  if (session.role !== undefined || session.name !== undefined || session.otp_writes !== undefined) {
+    if (!session.role || !['viewer', 'operator', 'admin'].includes(session.role) || !session.name ||
+        session.otp_writes !== (session.role !== 'viewer')) throw new Error('无效的管理角色配置');
+    adminName.value = session.name;
+    adminRole.value = session.role;
+    otpWrites = session.otp_writes;
+  }
   sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify({ base: activeApiBase, token }));
   controlEnabled.value = session.control_enabled;
   adminReady.value = true;
@@ -138,6 +170,18 @@ async function request<T>(path: string, options: RequestInit = {}, auth: Credent
   if (auth.role === 'admin') {
     const token = getAdminToken();
     if (!adminReady.value || !token) throw new Error('请先验证管理员身份');
+    const method = options.method || 'GET';
+    if (method !== 'GET' && path !== '/licenses/lookup') {
+      if (!canOperate.value) throw new Error('当前账号仅可查看');
+      if (otpWrites) {
+        const code = await askOTP(method + ' ' + path.split('?')[0]);
+        if (version !== sessionVersion || activeApiBase !== getApiBase() || getAdminToken() !== token) {
+          throw new Error('会话已变更，操作未提交');
+        }
+        requests.signal.throwIfAborted();
+        headers.set('X-Nexus-OTP', code);
+      }
+    }
     headers.set('Authorization', `Bearer ${token}`);
   } else if (auth.role === 'node' || auth.role === 'verify') {
     if (!auth.token.trim()) throw new Error('请输入令牌');

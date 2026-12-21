@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue';
 import { Copy, Edit3, KeyRound, Plus, RefreshCw, Save, Trash2, X } from 'lucide-vue-next';
-import { api, controlEnabled } from '../api/client';
+import { api, controlEnabled, isManager, canOperate } from '../api/client';
 import AccessSecurityDialog from '../components/AccessSecurityDialog.vue';
 import LicenseServiceScope from '../components/LicenseServiceScope.vue';
 import type { IssuedLicenseData, LicenseData, LicensePatch } from '../api/types';
@@ -245,7 +245,7 @@ onUnmounted(() => {
         <h1>License 管理</h1>
         <p>围绕授权列表执行创建、筛选、编辑、续期和状态操作。</p>
       </div>
-      <button class="primary-button" type="button" @click="showCreate = !showCreate">
+      <button v-if="isManager" class="primary-button" type="button" @click="showCreate = !showCreate">
         <Plus :size="16" />
         新增授权
       </button>
@@ -282,7 +282,7 @@ onUnmounted(() => {
       </form>
     </div>
 
-    <LicenseArchive @archived="loadLicenses" />
+    <LicenseArchive v-if="isManager" @archived="loadLicenses" />
 
     <section class="panel license-list">
       <div class="panel-head">
@@ -334,14 +334,14 @@ onUnmounted(() => {
             <td>{{ formatDate(license.activated_at) }}</td>
             <td>{{ formatDate(license.expired_at) }}</td>
             <td>
-              <div class="button-row wrap">
-                <button class="secondary-button" type="button" @click="openLicenseDialog(license)"><Edit3 :size="15" /> 编辑</button>
+              <div v-if="canOperate" class="button-row wrap">
+                <button class="secondary-button" type="button" @click="openLicenseDialog(license)"><Edit3 :size="15" /> {{ isManager ? '编辑' : '办理续期' }}</button>
                 <button v-if="controlEnabled" class="secondary-button" type="button" @click="scopeLicenseId = license.id">远控范围</button>
-                <button class="secondary-button" type="button" @click="recoveryLicense = license">设备恢复码</button>
+                <button v-if="isManager" class="secondary-button" type="button" @click="recoveryLicense = license">设备恢复码</button>
                 <button class="secondary-button" type="button" @click="confirmForceOffline(license)">强制下线</button>
-                <button class="danger-button" type="button" @click="confirmRevokeLicense(license)">吊销</button>
-                <button class="secondary-button" type="button" @click="run(() => api.restoreLicense(license.id), true)">恢复</button>
-                <button class="danger-button" type="button" @click="confirmDeleteLicense(license)"><Trash2 :size="15" /> 删除</button>
+                <button v-if="isManager" class="danger-button" type="button" @click="confirmRevokeLicense(license)">吊销</button>
+                <button v-if="isManager" class="secondary-button" type="button" @click="run(() => api.restoreLicense(license.id), true)">恢复</button>
+                <button v-if="isManager" class="danger-button" type="button" @click="confirmDeleteLicense(license)"><Trash2 :size="15" /> 删除</button>
               </div>
             </td>
           </tr>
@@ -374,10 +374,10 @@ onUnmounted(() => {
     <div v-if="licenseDialogOpen" class="modal-backdrop" @click.self="closeLicenseDialog">
       <form class="modal-panel form-panel" :inert="confirmDialog.open" @submit.prevent="saveLicense">
         <div class="modal-head">
-          <h2>编辑 License #{{ editForm.id }}</h2>
+          <h2>{{ isManager ? '编辑' : '续期' }} License #{{ editForm.id }}</h2>
           <button class="icon-button" type="button" title="关闭" @click="closeLicenseDialog"><X :size="16" /></button>
         </div>
-        <div class="grid two compact">
+        <div v-if="isManager" class="grid two compact">
           <label>最大节点<input v-model.number="editForm.max_nodes" type="number" min="0" required /></label>
           <label>最大并发<input v-model.number="editForm.max_concurrent" type="number" min="0" required /></label>
         </div>
@@ -387,19 +387,19 @@ onUnmounted(() => {
         >
           保存后若在线设备超出上限，将保留本次最早上线的 {{ editForm.max_concurrent }} 台设备，其余设备释放席位，绑定不变。
         </p>
-        <label>客户端功能掩码<input v-model="editForm.feature_mask" placeholder="不影响远控服务范围" /></label>
-        <label>备注<input v-model="editForm.remark" /></label>
+        <label v-if="isManager">客户端功能掩码<input v-model="editForm.feature_mask" placeholder="不影响远控服务范围" /></label>
+        <label v-if="isManager">备注<input v-model="editForm.remark" /></label>
 
         <div class="section-divider"></div>
-        <h2>续期与清理</h2>
+        <h2 v-if="isManager">续期与清理</h2>
         <label>续期小时
           <input v-model.number="renewForm.extra_hours" type="number" placeholder="正数续期，负数缩期" :disabled="renewing"
                  @keydown.enter.prevent="!$event.repeat && requestRenewal()" />
         </label>
         <div class="button-row wrap">
-          <button class="primary-button" type="submit"><Save :size="16" /> 保存修改</button>
+          <button v-if="isManager" class="primary-button" type="submit"><Save :size="16" /> 保存修改</button>
           <button class="primary-button" type="button" :disabled="renewing || loading || !renewForm.extra_hours" @click="requestRenewal">续期</button>
-          <button class="danger-button" type="button" @click="confirmCleanLicenseBindings(renewForm.id)">清理绑定</button>
+          <button v-if="isManager" class="danger-button" type="button" @click="confirmCleanLicenseBindings(renewForm.id)">清理绑定</button>
         </div>
       </form>
     </div>

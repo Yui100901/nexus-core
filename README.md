@@ -2,7 +2,7 @@
 
 面向订阅制软件和设备的自托管授权服务。Go 服务端用本地 SQLite 保存产品、版本、License、设备绑定和操作记录。Vue 管理台负责发证、续期、换机、在线管理及可选的远程控制。
 
-适合按使用时长、绑定设备数和同时在线数售卖的软件。支付系统完成收款后，由你的业务后端调用续期接口。当前使用单管理员令牌，未提供支付网关、终端用户账户、租户隔离或长期离线授权。
+适合按使用时长、绑定设备数和同时在线数售卖的软件。支付系统完成收款后，由你的业务后端调用续期接口。支持[分级管理员和写操作动态验证码](docs/admin-roles.md)，兼容单管理员令牌，未提供支付网关、终端用户账户、租户隔离或长期离线授权。
 
 正式部署请先阅读[生产启动检查](docs/production-config.md)和[定时备份与隔离恢复](docs/backup.md)。开发示例仅供本机试用。
 
@@ -16,6 +16,7 @@
 
 | 我想做什么 | 文档 |
 | --- | --- |
+| 正式安装、升级和回退 | [Linux 单机部署](docs/deploy.md) · [生产预检](docs/production-config.md) · [备份恢复](docs/backup.md) · [历史保留](docs/retention.md) |
 | 在空库启动服务，运行示例客户端，打开管理台 | [快速开始](docs/quickstart.md) |
 | 发证、续费、换机、调整套餐、封禁或强制下线 | [管理台操作手册](docs/admin-guide.md) |
 | 为每个应用配置密钥、启用设备证书和加密心跳 | [作者后台](docs/author-security.md) · [消息格式](docs/secure-wire.md) · [紧凑编码](docs/secure-wire-v2.md) · [三协议 Go 示例](examples/secure-access/README.md) |

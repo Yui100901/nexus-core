@@ -16,7 +16,9 @@ export NEXUS_LICENSE_HMAC_FILE=/srv/nexus/data/license-hmac.key
 export NEXUS_ACCESS_KEY_DIR=/srv/nexus/data/access-keys
 ```
 
-通过服务管理器或密钥管理工具注入 `NEXUS_ADMIN_TOKEN`，建议编码至少 32 个随机字节。程序只检查令牌长度至少 32 个字符且全部为可见 ASCII，不检测随机性。禁止把令牌写进命令行、安装包或日志。
+生产模式支持两种身份来源，必须二选一。建议为多人值守配置 [NEXUS_ADMIN_USERS_FILE 与写操作二次认证](admin-roles.md)，移除旧的 `NEXUS_ADMIN_TOKEN`。监控用只读身份。用户文件及 TOTP 种子需另外加密备份。
+
+使用兼容单管理员模式时，通过服务管理器或密钥管理工具注入 `NEXUS_ADMIN_TOKEN`，建议编码至少 32 个随机字节。程序只检查令牌长度至少 32 个字符且全部为可见 ASCII，不检测随机性。禁止把令牌写进命令行、安装包或日志。
 
 `proxy` 只接受来自本机回环并带单一 HTTPS 转发头的请求。必须先在可信反向代理启用 HTTPS，覆盖客户端提供的转发头，将管理接口限制在受控网络。若服务进程直接供外部设备访问，使用 `NEXUS_TRANSPORT=tls`，设置 `NEXUS_TLS_CERT_FILE` 和 `NEXUS_TLS_KEY_FILE`，服务启动会核对证书与私钥和证书有效期。仍需要在实际设备上验证信任链、域名和代理配置。详见[部署与维护](operations.md)。
 

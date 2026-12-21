@@ -26,7 +26,7 @@ async def login(p, token='test-admin'):
     await expect(button(p, '退出管理')).to_be_visible()
 
 
-async def mock_page(ctx, page, handler, control=True):
+async def mock_page(ctx, page, handler, control=True, identity=None):
     async def intercept(route):
         req = route.request
         url = urlsplit(req.url)
@@ -39,12 +39,12 @@ async def mock_page(ctx, page, handler, control=True):
             return await route.abort()
         headers = {'Access-Control-Allow-Origin': UI,
                    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-                   'Access-Control-Allow-Headers': 'content-type, authorization'}
+                   'Access-Control-Allow-Headers': 'content-type, authorization, x-nexus-otp'}
         if req.method == 'OPTIONS':
             return await route.fulfill(status=204, headers=headers)
         if url.path == '/admin/session':
             expected = 'Bearer other-admin' if url.port == 8081 else 'Bearer test-admin'
-            data = {'control_enabled': control} if req.headers.get('authorization') == expected else 403
+            data = {'control_enabled': control, **(identity or {})} if req.headers.get('authorization') == expected else 403
         else:
             data = await handler(req, url)
         if data == 409:
@@ -1089,6 +1089,55 @@ async def check_access_security(ctx):
     assert writes[2:] == [grant, grant]
 
 
+async def check_named_roles(ctx):
+    writes = []
+    identity = {'role': 'viewer', 'name': 'observer', 'otp_writes': False}
+
+    async def handler(req, url):
+        if req.method == 'GET':
+            assert 'x-nexus-otp' not in req.headers
+        if url.path == '/licenses':
+            return [{'id': 5, 'product_id': 11, 'status': 1,
+                     'max_nodes': 2, 'max_concurrent': 1, 'validity_hours': 24}]
+        if url.path == '/licenses/5/renew':
+            writes.append((req.method, req.headers.get('x-nexus-otp'), req.post_data_json))
+            return 'renewed'
+        return {}
+
+    p = await mock_page(ctx, '/licenses', handler, control=False, identity=identity)
+    await login(p)
+    await expect(p.get_by_text('observer · 只读')).to_be_visible()
+    await expect(p.locator('tbody')).to_contain_text('11')
+    await expect(button(p, '新增授权')).to_have_count(0)
+    await expect(button(p, '编辑')).to_have_count(0)
+    await expect(button(p, '强制下线')).to_have_count(0)
+    await expect(p.get_by_role('link', name='审计')).to_have_count(0)
+    await button(p, '退出管理').click()
+    identity.update(role='operator', name='alice', otp_writes=True)
+    await login(p)
+    await expect(p.get_by_text('alice · 运营')).to_be_visible()
+    await expect(button(p, '吊销')).to_have_count(0)
+    await button(p, '办理续期').click()
+    await expect(button(p, '保存修改')).to_have_count(0)
+    await p.get_by_label('续期小时').fill('3')
+    await button(p, '续期').click()
+    dialog = p.get_by_role('dialog', name='二次验证')
+    await expect(dialog).to_contain_text('POST /licenses/5/renew')
+    await dialog.get_by_label('动态验证码').fill('654321')
+    await button(dialog, '取消').click()
+    await expect(dialog).to_have_count(0)
+    assert not writes
+    await button(p, '续期').click()
+    await expect(dialog.get_by_label('动态验证码')).to_have_value('')
+    await dialog.get_by_label('动态验证码').fill('987654')
+    await button(dialog, '验证并提交').click()
+    await expect(p.get_by_label('续期小时')).to_have_value('')
+    assert len(writes) == 1 and writes[0][:2] == ('POST', '987654')
+    assert '987654' not in str(writes[0][2])
+    saved = await p.evaluate('JSON.stringify([localStorage,sessionStorage])')
+    assert '987654' not in saved and '654321' not in saved
+
+
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--chromium')
@@ -1099,7 +1148,7 @@ async def main():
                      check_renewal_drafts, check_license_archive, check_license_force_offline,
                      check_nodes, check_node_status, check_auth, check_device_credentials,
                      check_release_plan, check_product_status, check_service_scope, check_access_security,
-                     check_credential_transport):
+                     check_credential_transport, check_named_roles):
             ctx = await browser.new_context(offline=True, service_workers='block', timezone_id='Asia/Shanghai',
                                             viewport={'width': 1600, 'height': 1100})
             ctx.set_default_timeout(5000)

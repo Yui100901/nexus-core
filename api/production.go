@@ -10,6 +10,9 @@ import (
 // ValidateProductionAdmin runs before any database initialization. These
 // checks ensure a usable Bearer value, not the entropy of an operator secret.
 func ValidateProductionAdmin() error {
+	if _, ok := os.LookupEnv("NEXUS_ADMIN_USERS_FILE"); ok {
+		return ValidateAdminUsers()
+	}
 	token := os.Getenv("NEXUS_ADMIN_TOKEN")
 	valid := len(token) >= 32
 	for _, c := range token {
