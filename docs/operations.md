@@ -2,6 +2,10 @@
 
 本文以 Linux 单机、本地文件型 SQLite、独立静态站点为例。首次试用见[快速开始](quickstart.md)，管理员操作见[管理台手册](admin-guide.md)。
 
+## 正式安装与日常值守
+
+首次安装请采用[生产模式](production-config.md)，显式选择数据库、传输和密钥目录，使用一次性初始化命令。下文提到的内置开发默认值和相对路径仅适用于未启用生产检查的部署。升级现有服务先做[加密快照和隔离恢复](backup.md)，核对恢复时间、最后一次发证、续费、吊销和设备变更，确保没有丢失已生效的操作。
+
 ## 应用密钥的保存与恢复
 
 [作者后台](author-security.md)为每个启用设备认证的产品创建签名和解密私钥。可用 `NEXUS_ACCESS_KEY_DIR` 指定非公开的持久化目录，默认为工作目录下的 `data/access-keys`。建议目录权限为 0700，文件为 0600。在 Windows 上仅授予服务账号及备份管理员访问权。多进程访问同一 SQLite 时还要使用同一套密钥，保持系统时钟同步。
@@ -27,7 +31,7 @@ go build -mod=readonly -o ./bin/nexus-core .
 ```
 
 - 将 `bin/nexus-core` 交给非特权服务账户运行。固定工作目录，例如 `/srv/nexus`。令牌由进程环境注入，配置和数据库放在静态站点以外，限制文件访问权限。
-- 把 [config-dev.yml](../config-dev.yml) 复制到工作目录，保持文件名不变。先核对路径和权限。找不到配置时服务会使用内置默认值，YAML 解析错误也可能使部分设置未生效。启动成功后要核对实际端口、数据库和记录数。
+- 开发环境把 [config-dev.yml](../config-dev.yml) 复制到工作目录，保持文件名不变。先核对路径和权限。找不到配置时服务会使用内置默认值，YAML 解析错误也可能使部分设置未生效。启动成功后要核对实际端口、数据库和记录数。
 - 单独发布 `web/dist/` 的**内容**。管理台采用浏览器 History 路由，刷新 `/licenses` 等地址时需回退到 `index.html`。API 也有 `/licenses` 等同名路径，推荐给管理台和 API 使用两个不同的主机名，或在代理中划分前缀。
 - 启动服务后会自动迁移表结构、处理遗留指令并扫描定时发布。停止时发送 SIGTERM 或 Ctrl+C，等待进程退出。HTTP 优雅停机等待上限为 10 秒。WebSocket 客户端需要自行重连。
 
@@ -49,6 +53,7 @@ go build -mod=readonly -o ./bin/nexus-core .
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
+| `NEXUS_PRODUCTION` | 关闭 | 设为 `true` 后启用严格配置和数据文件预检。常规启动禁止创建空库 |
 | `NEXUS_ADMIN_TOKEN` | 空 | 缺失时拒绝管理请求。轮换后管理台需重新登录 |
 | `NEXUS_MQTT_ACCESS_PASSWORD` | 未设置 | 覆盖 `mqtt_access.password`，启用接入时口令不得为空。修改后重启服务 |
 | `NEXUS_CONTROL_ENABLED` | 关闭 | 设为 `true` 后启用节点凭据、服务范围、下发与回执 |
