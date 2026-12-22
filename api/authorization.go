@@ -5,14 +5,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
-
 	"nexus-core/domain/service"
+
+	"github.com/gin-gonic/gin"
 )
 
 // Use the matched route template, never a caller-provided URL prefix. All new
 // handlers, including compatibility aliases, require admin access by default.
-func authorizeRequests(admins adminDirectory, database databaseSource, rt *service.Runtime) gin.HandlerFunc {
+func authorizeRequests(admins adminDirectory, rt *service.Runtime) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.FullPath()
 		route := c.Request.Method + " " + path
@@ -66,7 +66,7 @@ func authorizeRequests(admins adminDirectory, database databaseSource, rt *servi
 					Forbidden(c, "当前角色没有此权限")
 					return
 				}
-				if c.Request.Method != http.MethodGet && route != "POST /licenses/lookup" && !user.requireOTP(c, database(), time.Now()) {
+				if c.Request.Method != http.MethodGet && route != "POST /licenses/lookup" && !user.requireOTP(c, rt, time.Now()) {
 					c.Abort()
 					return
 				}

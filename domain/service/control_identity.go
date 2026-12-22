@@ -6,13 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
 )
@@ -37,14 +37,11 @@ func issueControlToken(tx *gorm.DB, nodeID, licenseID uint, previous string) (st
 	token := NodeTokenPrefix + base64.RawURLEncoding.EncodeToString(buf[:])
 	// Replaying a shared license and device code must not disclose or reset
 	// the device's credential. Claim a legacy binding once or rotate by proof.
-	res := tx.Model(&model.NodeLicenseBinding{}).
-		Where("node_id = ? AND license_id = ? AND status = ?", nodeID, licenseID, entity.BindingStatusBound).
-		Where("control_token_hash IS NULL OR control_token_hash = '' OR control_token_hash = ?", controlTokenHash(previous)).
-		Update("control_token_hash", controlTokenHash(token))
-	if res.Error != nil {
-		return "", WrapInternal("store node credential failed", res.Error)
+	claimed, err := repository.Use(tx).ClaimControlToken(nodeID, licenseID, controlTokenHash(previous), controlTokenHash(token))
+	if err != nil {
+		return "", WrapInternal("store node credential failed", err)
 	}
-	if res.RowsAffected == 0 {
+	if !claimed {
 		return "", nil
 	}
 	return token, nil
@@ -69,17 +66,14 @@ func (r *Runtime) AuthenticateNode(ctx context.Context, token string) (context.C
 		return nil, ErrForbidden("node identity required")
 	}
 	digest := controlTokenHash(token)
-	var b model.NodeLicenseBinding
-	err := r.db().WithContext(ctx).Select("id", "node_id").
-		Where("control_token_hash = ? AND status = ?", digest, entity.BindingStatusBound).
-		First(&b).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	nodeID, bindingID, err := repository.Use(r.db().WithContext(ctx)).ControlIdentity(digest)
+	if repository.IsNotFound(err) {
 		return nil, ErrForbidden("invalid node credential")
 	}
 	if err != nil {
 		return nil, WrapInternal("verify node identity failed", err)
 	}
-	id := nodeIdentity{nodeID: b.NodeID, bindingID: b.ID, digest: digest}
+	id := nodeIdentity{nodeID: nodeID, bindingID: bindingID, digest: digest}
 	return id.withContext(ctx), nil
 }
 
@@ -110,13 +104,10 @@ func (s *ControlService) validateControlBindingIn(ctx context.Context, db *gorm.
 	if !s.rt.ControlEnabled() || nodeID == 0 || bindingID == 0 {
 		return ErrForbidden("valid control binding required")
 	}
-	var binding model.NodeLicenseBinding
-	query := db.Where("id = ? AND node_id = ? AND status = ? AND control_token_hash <> ''", bindingID, nodeID, entity.BindingStatusBound)
-	if digest != "" {
-		query = query.Where("control_token_hash = ?", digest)
-	}
-	if err := query.First(&binding).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	store := repository.Use(db)
+	binding, err := store.ControlBinding(nodeID, bindingID, digest)
+	if err != nil {
+		if repository.IsNotFound(err) {
 			return ErrForbidden("node binding is no longer valid")
 		}
 		return WrapInternal("get control binding failed", err)
@@ -131,24 +122,24 @@ func (s *ControlService) validateControlBindingIn(ctx context.Context, db *gorm.
 	if node == nil || !node.IsValid() {
 		return ErrForbidden("invalid node")
 	}
-	var license model.License
-	if err := db.Where("id = ? AND product_id = ?", binding.LicenseID, binding.ProductID).First(&license).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	license, err := store.ControlLicense(binding.LicenseID, binding.ProductID)
+	if err != nil {
+		if repository.IsNotFound(err) {
 			return ErrForbidden("invalid control license")
 		}
 		return WrapInternal("get control license failed", err)
 	}
-	product, err := productRepo.GetByID(ctx, db, binding.ProductID)
+	product, err := store.ProductByID(binding.ProductID)
+	if repository.IsNotFound(err) {
+		return ErrForbidden("invalid control product")
+	}
 	if err != nil {
 		return WrapInternal("get control product failed", err)
-	}
-	if product == nil {
-		return ErrForbidden("invalid control product")
 	}
 	if err := requireEnabledProduct(entity.ProductStatus(product.Status)); err != nil {
 		return err
 	}
-	if !ToEntityLicense(&license).IsActive() {
+	if !ToEntityLicense(license).IsActive() {
 		return ErrForbidden("inactive control license")
 	}
 	if serviceDef != nil && serviceDef.ProductID != nil && *serviceDef.ProductID != binding.ProductID {

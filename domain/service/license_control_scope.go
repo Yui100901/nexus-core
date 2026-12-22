@@ -2,15 +2,14 @@ package service
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 
 	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -43,16 +42,7 @@ type LicenseServiceScopeData struct {
 // Read the mode and its members in a single snapshot. A separate read of
 // legacy mode followed by an empty list from a concurrent removal would grant all.
 func loadServiceScope(db *gorm.DB, licenseID uint) (*LicenseServiceScopeData, error) {
-	var rows []struct {
-		ProductID  uint
-		Mode       string
-		Identifier *string
-		Status     int
-	}
-	err := db.Model(&model.License{}).
-		Select("license.product_id, license.service_scope_mode AS mode, scope_row.service_identifier AS identifier, scope_row.status").
-		Joins("LEFT JOIN license_service_scope AS scope_row ON scope_row.license_id=license.id AND scope_row.deleted_at IS NULL").
-		Where("license.id = ?", licenseID).Order("scope_row.service_identifier").Find(&rows).Error
+	rows, err := repository.Use(db).LicenseScope(licenseID)
 	if err != nil {
 		return nil, WrapInternal("read license service scope failed", err)
 	}
@@ -100,13 +90,11 @@ func validateLicenseControlServiceScope(db *gorm.DB, licenseID uint, serviceDef 
 	} else if scope.Mode == scopeAll {
 		return nil
 	} else if len(scope.ServiceIdentifiers) > 0 {
-		var count int64
-		err := db.Model(&model.ControlService{}).Where("product_id IS NULL OR product_id = ?", scope.ProductID).
-			Where("status = ? AND identifier IN ?", ControlServiceStatusEnabled, scope.ServiceIdentifiers).Count(&count).Error
+		allowed, err := repository.Use(db).HasApplicableService(scope.ProductID, ControlServiceStatusEnabled, scope.ServiceIdentifiers)
 		if err != nil {
 			return WrapInternal("check allowed services failed", err)
 		}
-		if count > 0 {
+		if allowed {
 			return nil
 		}
 	}
@@ -122,14 +110,16 @@ func describeServiceScope(db *gorm.DB, id uint) (*LicenseServiceScopeData, error
 	if err != nil {
 		return nil, err
 	}
-	err = db.Model(&model.ControlService{}).Select("identifier", "name", "product_id", "status").
-		Where("product_id IS NULL OR product_id = ?", scope.ProductID).Order("identifier").Find(&scope.Services).Error
+	rows, err := repository.Use(db).ApplicableServices(scope.ProductID)
 	if err != nil {
 		return nil, WrapInternal("list applicable control services failed", err)
 	}
-	for i := range scope.Services {
-		item := &scope.Services[i]
-		item.Allowed = item.Status == ControlServiceStatusEnabled && scope.allows(item.Identifier)
+	scope.Services = make([]ServiceScopeOption, len(rows))
+	for i, row := range rows {
+		scope.Services[i] = ServiceScopeOption{
+			Identifier: row.Identifier, Name: row.Name, ProductID: row.ProductID, Status: row.Status,
+			Allowed: row.Status == ControlServiceStatusEnabled && scope.allows(row.Identifier),
+		}
 	}
 	return scope, nil
 }
@@ -167,9 +157,9 @@ func (s *LicenseService) ReplaceServiceScope(ctx context.Context, id uint, selec
 	var result *LicenseServiceScopeData
 	err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Serialize replacements on the parent row, including currently empty scopes.
-		var license model.License
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&license, id).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		err := store.LockLicenseForScope(id)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("license not found")
 		}
 		if err != nil {
@@ -190,16 +180,16 @@ func (s *LicenseService) ReplaceServiceScope(ctx context.Context, id uint, selec
 			}
 			members = append(members, model.LicenseServiceScope{LicenseID: id, ServiceIdentifier: identifier, Status: int(entity.ScopeStatusEnabled)})
 		}
-		if err := tx.Model(&license).Update("service_scope_mode", selection.Mode).Error; err != nil {
+		if err := store.SetLicenseScopeMode(id, selection.Mode); err != nil {
 			return WrapInternal("save service scope mode failed", err)
 		}
 		// The unique index includes soft-deleted rows. Replace this license's
 		// membership only, retaining the before/after selection in the audit trail.
-		if err := tx.Unscoped().Where("license_id = ?", id).Delete(&model.LicenseServiceScope{}).Error; err != nil {
+		if err := store.ClearLicenseScopeMembers(id); err != nil {
 			return WrapInternal("clear service scope failed", err)
 		}
 		if len(members) > 0 {
-			if err := tx.CreateInBatches(&members, 100).Error; err != nil {
+			if err := store.AddLicenseScopeMembers(members); err != nil {
 				return WrapInternal("save service scope failed", err)
 			}
 		}

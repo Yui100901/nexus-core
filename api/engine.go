@@ -5,15 +5,14 @@ import (
 	"fmt"
 	"time"
 
+	_ "nexus-core/docs"
+	"nexus-core/domain/service"
+	"nexus-core/global"
+
 	"github.com/gin-gonic/gin"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 	"gorm.io/gorm"
-
-	"nexus-core/domain/service"
-	"nexus-core/global"
-
-	_ "nexus-core/docs"
 )
 
 // Settings holds validated API configuration for one mount. Load it before
@@ -45,10 +44,9 @@ func (s *Settings) Mount(engine *gin.Engine, db *gorm.DB, cfg *global.Config, op
 		return nil, nil, errors.New("mount requires an empty router")
 	}
 	rt := service.NewRuntime(db, cfg, options...)
-	source := func() *gorm.DB { return db }
-	configureServer(engine, authorizeRequests(s.admins, source, rt))
-	access := newAccessController(rt, db, s.access)
-	registerRoutes(engine, cfg, rt, access, source)
+	configureServer(engine, authorizeRequests(s.admins, rt))
+	access := newAccessController(rt, s.access)
+	registerRoutes(engine, cfg, rt, access)
 	return rt, access, nil
 }
 
@@ -69,8 +67,8 @@ func configureServer(r *gin.Engine, authorize gin.HandlerFunc) {
 	r.Use(authorize)
 }
 
-func registerRoutes(r *gin.Engine, cfg *global.Config, rt *service.Runtime, access *AccessController, source databaseSource) {
-	ops := operations{gate: access.gate, database: source}
+func registerRoutes(r *gin.Engine, cfg *global.Config, rt *service.Runtime, access *AccessController) {
+	ops := operations{gate: access.gate, rt: rt}
 	r.GET("/health", health)
 	r.GET("/admin/session", func(c *gin.Context) { adminSession(c, rt.ControlEnabled()) })
 	r.GET("/readyz", ops.ready)

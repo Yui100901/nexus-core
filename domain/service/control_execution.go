@@ -3,23 +3,24 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 
+	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
 )
 
 const (
-	ControlCommandStatusPending = iota
-	ControlCommandStatusSent
-	ControlCommandStatusRunning
-	ControlCommandStatusSuccess
-	ControlCommandStatusFailed
-	ControlCommandStatusTimeout
-	ControlCommandStatusInvalidated
+	ControlCommandStatusPending     = int(entity.ControlCommandPending)
+	ControlCommandStatusSent        = int(entity.ControlCommandSent)
+	ControlCommandStatusRunning     = int(entity.ControlCommandRunning)
+	ControlCommandStatusSuccess     = int(entity.ControlCommandSucceeded)
+	ControlCommandStatusFailed      = int(entity.ControlCommandFailed)
+	ControlCommandStatusTimeout     = int(entity.ControlCommandTimeout)
+	ControlCommandStatusInvalidated = int(entity.ControlCommandInvalidated)
 )
 
 func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateControlCommand) (*ControlCommandData, error) {
@@ -89,37 +90,26 @@ func (s *ControlService) CreateControlCommand(ctx context.Context, cmd CreateCon
 }
 
 func (s *ControlService) GetControlCommandByID(ctx context.Context, id uint) (*ControlCommandData, error) {
-	var command model.ControlCommand
-	err := s.rt.db().WithContext(ctx).Where("id = ?", id).First(&command).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	command, err := repository.Use(s.rt.db().WithContext(ctx)).ControlCommandByID(id)
+	if repository.IsNotFound(err) {
 		return nil, ErrNotFound("control command not found")
 	}
 	if err != nil {
 		return nil, WrapInternal("get control command failed", err)
 	}
-	return toControlCommandData(&command), nil
+	return toControlCommandData(command), nil
 }
 
 func (s *ControlService) ListControlCommandsPage(ctx context.Context, cmd ListControlCommandsCommand) ([]ControlCommandData, error) {
-	query := s.rt.db().WithContext(ctx).Model(&model.ControlCommand{}).Order("id DESC")
-	if cmd.NodeID != nil {
-		query = query.Where("node_id = ?", *cmd.NodeID)
+	filter := repository.ControlCommandFilter{
+		NodeID: cmd.NodeID, Status: cmd.Status,
+		Page: repository.Page{Limit: cmd.Limit, Offset: cmd.Offset},
 	}
-	if cmd.ServiceIdentifier != nil && strings.TrimSpace(*cmd.ServiceIdentifier) != "" {
-		query = query.Where("service_identifier LIKE ?", "%"+strings.TrimSpace(*cmd.ServiceIdentifier)+"%")
+	if cmd.ServiceIdentifier != nil {
+		filter.Identifier = strings.TrimSpace(*cmd.ServiceIdentifier)
 	}
-	if cmd.Status != nil {
-		query = query.Where("status = ?", *cmd.Status)
-	}
-	if cmd.Limit > 0 {
-		query = query.Limit(cmd.Limit)
-	}
-	if cmd.Offset > 0 {
-		query = query.Offset(cmd.Offset)
-	}
-
-	var commands []model.ControlCommand
-	if err := query.Find(&commands).Error; err != nil {
+	commands, err := repository.Use(s.rt.db().WithContext(ctx)).ControlCommands(filter)
+	if err != nil {
 		return nil, WrapInternal("list control commands failed", err)
 	}
 	data := make([]ControlCommandData, 0, len(commands))
@@ -134,9 +124,8 @@ func (s *ControlService) CompleteControlCommand(ctx context.Context, cmd Complet
 		return nil, ErrBadRequest("command_id is required")
 	}
 
-	var command model.ControlCommand
-	err := s.rt.db().WithContext(ctx).Where("id = ?", cmd.CommandID).First(&command).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	command, err := repository.Use(s.rt.db().WithContext(ctx)).ControlCommandByID(cmd.CommandID)
+	if repository.IsNotFound(err) {
 		return nil, ErrNotFound("control command not found")
 	}
 	if err != nil {
@@ -149,10 +138,10 @@ func (s *ControlService) CompleteControlCommand(ctx context.Context, cmd Complet
 		Result:       cmd.Result,
 		ErrorMessage: cmd.ErrorMessage,
 	}
-	if err := s.applyControlCommandResponse(ctx, &command, response); err != nil {
+	if err := s.applyControlCommandResponse(ctx, command, response); err != nil {
 		return nil, err
 	}
-	return toControlCommandData(&command), nil
+	return toControlCommandData(command), nil
 }
 
 func (s *ControlService) getEnabledControlService(ctx context.Context, identifier string) (*model.ControlService, error) {
@@ -160,16 +149,14 @@ func (s *ControlService) getEnabledControlService(ctx context.Context, identifie
 }
 
 func enabledControlService(db *gorm.DB, identifier string) (*model.ControlService, error) {
-	var serviceDef model.ControlService
-	err := db.Where("identifier = ? AND status = ?", identifier, ControlServiceStatusEnabled).
-		First(&serviceDef).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	serviceDef, err := repository.Use(db).ControlServiceByIdentifier(identifier, true)
+	if repository.IsNotFound(err) {
 		return nil, ErrNotFound("control service not found")
 	}
 	if err != nil {
 		return nil, WrapInternal("get control service failed", err)
 	}
-	return &serviceDef, nil
+	return serviceDef, nil
 }
 
 func (s *ControlService) validateControlNodeOnline(ctx context.Context, nodeID, bindingID uint, protocol string) error {
@@ -177,9 +164,8 @@ func (s *ControlService) validateControlNodeOnline(ctx context.Context, nodeID, 
 		return nil
 	}
 
-	var node model.Node
-	err := s.rt.db().WithContext(ctx).Where("id = ?", nodeID).First(&node).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	node, err := repository.Use(s.rt.db().WithContext(ctx)).NodeByID(nodeID)
+	if repository.IsNotFound(err) {
 		return ErrNotFound("node not found")
 	}
 	if err != nil {
@@ -269,11 +255,8 @@ func (s *ControlService) convertControlCommandResult(ctx context.Context, servic
 	if len(data) == 0 || !json.Valid(data) {
 		return data, nil
 	}
-	var serviceDef model.ControlService
-	err := s.rt.db().WithContext(ctx).
-		Where("identifier = ?", serviceIdentifier).
-		First(&serviceDef).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	serviceDef, err := repository.Use(s.rt.db().WithContext(ctx)).ControlServiceByIdentifier(serviceIdentifier, false)
+	if repository.IsNotFound(err) {
 		return data, nil
 	}
 	if err != nil {

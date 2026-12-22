@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -49,22 +50,11 @@ func (s *AuditService) ListAuditLogs(ctx context.Context, cmd ListAuditLogsComma
 		limit = 50
 	}
 
-	query := s.rt.db().WithContext(ctx).Model(&model.AuditLog{}).Order("id DESC").Limit(limit)
-	if cmd.Offset > 0 {
-		query = query.Offset(cmd.Offset)
-	}
-	if cmd.ResourceType != nil && *cmd.ResourceType != "" {
-		query = query.Where("resource_type = ?", *cmd.ResourceType)
-	}
-	if cmd.ResourceID != nil {
-		query = query.Where("resource_id = ?", *cmd.ResourceID)
-	}
-	if cmd.Action != nil && *cmd.Action != "" {
-		query = query.Where("action = ?", *cmd.Action)
-	}
-
-	var logs []model.AuditLog
-	if err := query.Find(&logs).Error; err != nil {
+	logs, err := repository.Use(s.rt.db().WithContext(ctx)).AuditLogs(repository.AuditFilter{
+		ResourceType: cmd.ResourceType, ResourceID: cmd.ResourceID, Action: cmd.Action,
+		Page: repository.Page{Limit: limit, Offset: cmd.Offset},
+	})
+	if err != nil {
 		return nil, WrapInternal("list audit logs failed", err)
 	}
 
@@ -109,7 +99,7 @@ func recordAuditLog(ctx context.Context, db *gorm.DB, resourceType string, resou
 		Operator:     auditOperator(ctx),
 		Data:         payload,
 	}
-	if err := db.WithContext(ctx).Create(&log).Error; err != nil {
+	if err := repository.Use(db.WithContext(ctx)).AppendAudit(&log); err != nil {
 		return WrapInternal("write audit log failed", err)
 	}
 	return nil

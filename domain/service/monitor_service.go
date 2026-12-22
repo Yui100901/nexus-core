@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 )
 
 type OnlineNodeData struct {
@@ -94,24 +94,17 @@ func (s *MonitorService) localOnlineNodes(ctx context.Context) ([]OnlineNodeData
 	snapshot := s.rt.stat().Snapshot()
 
 	// Resolve names in batches so online stats contain only stable internal IDs.
-	deviceCodes := make(map[uint]string)
-	var nodeIDs []uint
+	seen := make(map[uint]struct{}, len(snapshot))
+	nodeIDs := make([]uint, 0, len(snapshot))
 	for _, item := range snapshot {
-		if _, seen := deviceCodes[item.NodeID]; !seen {
+		if _, ok := seen[item.NodeID]; !ok {
+			seen[item.NodeID] = struct{}{}
 			nodeIDs = append(nodeIDs, item.NodeID)
-			deviceCodes[item.NodeID] = ""
 		}
 	}
-	for len(nodeIDs) > 0 {
-		n := min(len(nodeIDs), 500)
-		var batch []model.Node
-		if err := s.rt.db().WithContext(ctx).Select("id", "device_code").Where("id IN ?", nodeIDs[:n]).Find(&batch).Error; err != nil {
-			return nil, WrapInternal("get online nodes failed", err)
-		}
-		for _, node := range batch {
-			deviceCodes[node.ID] = node.DeviceCode
-		}
-		nodeIDs = nodeIDs[n:]
+	deviceCodes, err := repository.Use(s.rt.db().WithContext(ctx)).DeviceCodes(nodeIDs)
+	if err != nil {
+		return nil, WrapInternal("get online nodes failed", err)
 	}
 
 	nodes := make([]OnlineNodeData, 0, len(snapshot))
@@ -135,15 +128,8 @@ func (s *MonitorService) ListNodeHeartbeatsPage(ctx context.Context, limit int, 
 		limit = 50
 	}
 
-	query := s.rt.db().WithContext(ctx).
-		Order("last_seen_at IS NULL ASC, last_seen_at DESC, id DESC").
-		Limit(limit)
-	if offset > 0 {
-		query = query.Offset(offset)
-	}
-
-	var nodes []model.Node
-	if err := query.Find(&nodes).Error; err != nil {
+	nodes, err := repository.Use(s.rt.db().WithContext(ctx)).RecentNodeHeartbeats(repository.Page{Limit: limit, Offset: offset})
+	if err != nil {
 		return nil, WrapInternal("list node heartbeats failed", err)
 	}
 

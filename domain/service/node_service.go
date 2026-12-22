@@ -3,17 +3,16 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 
 	"nexus-core/domain/entity"
 	"nexus-core/monitor"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // NodeService 提供节点相关的业务逻辑服务
@@ -58,13 +57,12 @@ func (s *NodeService) CreateNode(ctx context.Context, cmd CreateNodeCommand) (*N
 	}); err != nil {
 		return nil, err
 	}
-	metadataString := string(n.Metadata)
-	return &NodeData{
-		ID:         n.ID,
-		DeviceCode: n.DeviceCode,
-		Status:     n.Status,
-		Metadata:   &metadataString,
-	}, nil
+	return nodeData(n), nil
+}
+
+func nodeData(n *model.Node) *NodeData {
+	metadata := string(n.Metadata)
+	return &NodeData{ID: n.ID, DeviceCode: n.DeviceCode, Status: n.Status, Metadata: &metadata}
 }
 
 func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*NodeData, error) {
@@ -72,49 +70,49 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 		return nil, ErrBadRequest("id is required")
 	}
 
-	updates := map[string]interface{}{}
+	var patch repository.NodePatch
 	if cmd.DeviceCode != nil {
 		deviceCode := strings.TrimSpace(*cmd.DeviceCode)
 		if deviceCode == "" {
 			return nil, ErrBadRequest("device_code is required")
 		}
-		updates["device_code"] = deviceCode
+		patch.DeviceCode = &deviceCode
 	}
 	if cmd.Metadata != nil {
 		metadata, err := normalizeNodeMetadata(*cmd.Metadata)
 		if err != nil {
 			return nil, err
 		}
-		updates["metadata"] = metadata
+		patch.Metadata = metadata
 	}
-	if len(updates) == 0 {
+	if patch.DeviceCode == nil && patch.Metadata == nil {
 		return nil, ErrBadRequest("no node fields to update")
 	}
 
 	changed := false
 	match := func(key *monitor.OnlineNodeKey) bool { return changed && key.NodeID == cmd.ID }
 	if err := s.rt.releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
-		if cmd.DeviceCode != nil {
-			var before model.Node
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "device_code").First(&before, cmd.ID).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		if patch.DeviceCode != nil {
+			before, err := store.LockDeviceCode(cmd.ID)
+			if repository.IsNotFound(err) {
 				return ErrNotFound("node not found")
 			}
 			if err != nil {
 				return WrapInternal("get previous device code failed", err)
 			}
-			changed = before.DeviceCode != updates["device_code"]
+			changed = before != *patch.DeviceCode
 			if changed {
-				if err := s.rt.invalidateBindingAccess(tx.Where("node_id = ?", cmd.ID)); err != nil {
+				if err := s.rt.invalidateBindingAccess(tx, repository.NodeBindings(cmd.ID)); err != nil {
 					return err
 				}
 			}
 		}
-		result := tx.Model(&model.Node{}).Where("id = ?", cmd.ID).Updates(updates)
-		if result.Error != nil {
-			return WrapInternal("update node failed", result.Error)
+		updated, err := store.UpdateNode(cmd.ID, patch)
+		if err != nil {
+			return WrapInternal("update node failed", err)
 		}
-		if result.RowsAffected == 0 {
+		if !updated {
 			return ErrNotFound("node not found")
 		}
 		return recordAuditLog(ctx, tx, "node", cmd.ID, "update", map[string]any{
@@ -128,70 +126,37 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 
 // GetNodeDataByID 根据ID获取节点信息
 func (s *NodeService) GetNodeDataByID(ctx context.Context, id uint) (*NodeData, error) {
-	pNode, err := nodeRepo.GetByID(ctx, s.rt.db().WithContext(ctx), id)
-	if err != nil {
-		return nil, err
-	}
-	if pNode == nil {
-		return nil, ErrNotFound("node not found")
-	}
-	metadata := string(pNode.Metadata)
-	return &NodeData{
-		ID:         pNode.ID,
-		DeviceCode: pNode.DeviceCode,
-		Status:     pNode.Status,
-		Metadata:   &metadata,
-	}, nil
+	node, err := repository.Use(s.rt.db().WithContext(ctx)).NodeByID(id)
+	return nodeLookup(node, err)
 }
 
-// GetByDeviceCode 根据设备码获取节点信息
-// 主要用于心跳验证时根据设备码查找节点
 func (s *NodeService) GetByDeviceCode(ctx context.Context, code string) (*NodeData, error) {
-	pNode, err := nodeRepo.GetByDeviceCode(ctx, s.rt.db().WithContext(ctx), code)
+	node, err := repository.Use(s.rt.db().WithContext(ctx)).NodeByDeviceCode(code)
+	return nodeLookup(node, err)
+}
+
+func nodeLookup(node *model.Node, err error) (*NodeData, error) {
+	if repository.IsNotFound(err) {
+		return nil, ErrNotFound("node not found")
+	}
 	if err != nil {
 		return nil, err
 	}
-	if pNode == nil {
-		return nil, ErrNotFound("node not found")
-	}
-	metadata := string(pNode.Metadata)
-	return &NodeData{
-		ID:         pNode.ID,
-		DeviceCode: pNode.DeviceCode,
-		Status:     pNode.Status,
-		Metadata:   &metadata,
-	}, nil
+	return nodeData(node), nil
 }
 
 func (s *NodeService) ListNodes(ctx context.Context, cmd ListNodesCommand) ([]NodeData, error) {
-	query := s.rt.db().WithContext(ctx).Model(&model.Node{}).Order("id DESC")
-	if cmd.DeviceCode != nil && strings.TrimSpace(*cmd.DeviceCode) != "" {
-		query = query.Where("device_code LIKE ?", "%"+strings.TrimSpace(*cmd.DeviceCode)+"%")
+	filter := repository.NodeFilter{Status: cmd.Status, Page: repository.Page{Limit: cmd.Limit, Offset: cmd.Offset}}
+	if cmd.DeviceCode != nil {
+		filter.DeviceCode = strings.TrimSpace(*cmd.DeviceCode)
 	}
-	if cmd.Status != nil {
-		query = query.Where("status = ?", *cmd.Status)
-	}
-	if cmd.Limit > 0 {
-		query = query.Limit(cmd.Limit)
-	}
-	if cmd.Offset > 0 {
-		query = query.Offset(cmd.Offset)
-	}
-
-	var nodes []model.Node
-	if err := query.Find(&nodes).Error; err != nil {
+	nodes, err := repository.Use(s.rt.db().WithContext(ctx)).ListNodes(filter)
+	if err != nil {
 		return nil, WrapInternal("list nodes failed", err)
 	}
-
-	data := make([]NodeData, 0, len(nodes))
+	data := make([]NodeData, len(nodes))
 	for i := range nodes {
-		metadata := string(nodes[i].Metadata)
-		data = append(data, NodeData{
-			ID:         nodes[i].ID,
-			DeviceCode: nodes[i].DeviceCode,
-			Status:     nodes[i].Status,
-			Metadata:   &metadata,
-		})
+		data[i] = *nodeData(&nodes[i])
 	}
 	return data, nil
 }
@@ -199,23 +164,22 @@ func (s *NodeService) ListNodes(ctx context.Context, cmd ListNodesCommand) ([]No
 // DeleteNode 删除节点，并移除所有绑定
 func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
 	return s.rt.releaseAfterCommit(ctx, nodeSeats(id), func(tx *gorm.DB) error {
-		var activeBindings []model.NodeLicenseBinding
-		if err := tx.Where("node_id = ? AND status = ?", id, entity.BindingStatusBound).
-			Find(&activeBindings).Error; err != nil {
+		store := repository.Use(tx)
+		activeBindings, err := store.ActiveNodeBindings(id)
+		if err != nil {
 			return WrapInternal("get node bindings failed", err)
 		}
-
-		result := tx.Where("id = ?", id).Delete(&model.Node{})
-		if result.Error != nil {
-			return WrapInternal("delete node failed", result.Error)
+		deleted, err := store.DeleteNode(id)
+		if err != nil {
+			return WrapInternal("delete node failed", err)
 		}
-		if result.RowsAffected == 0 {
+		if !deleted {
 			return ErrNotFound("node not found")
 		}
-		if err := invalidateControlCommands(tx, "node_id = ?", id); err != nil {
+		if err := invalidateNodeCommands(tx, id); err != nil {
 			return err
 		}
-		if err := tx.Where("node_id = ?", id).Delete(&model.NodeLicenseBinding{}).Error; err != nil {
+		if err := store.DeleteNodeBindings(id); err != nil {
 			return WrapInternal("delete node bindings failed", err)
 		}
 
@@ -230,19 +194,19 @@ func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
 
 func (s *NodeService) BanNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
 	return s.rt.releaseAfterCommit(ctx, nodeSeats(cmd.NodeID), func(tx *gorm.DB) error {
-		return s.rt.transitionNode(ctx, tx, cmd, "ban")
+		return s.rt.transitionNode(ctx, tx, cmd, entity.BanNode, "ban")
 	})
 }
 
 func (s *NodeService) UnbanNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
 	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return s.rt.transitionNode(ctx, tx, cmd, "unban")
+		return s.rt.transitionNode(ctx, tx, cmd, entity.UnbanNode, "unban")
 	})
 }
 
 func (s *NodeService) ForceOfflineNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
 	return s.rt.releaseAfterCommit(ctx, nodeSeats(cmd.NodeID), func(tx *gorm.DB) error {
-		return s.rt.transitionNode(ctx, tx, cmd, "force_offline")
+		return s.rt.transitionNode(ctx, tx, cmd, entity.ForceNodeOffline, "force_offline")
 	})
 }
 
@@ -252,74 +216,48 @@ func (s *NodeService) RestoreOnlineNode(ctx context.Context, cmd UpdateNodeStatu
 	})
 }
 
-func (r *Runtime) restoreNodeOnline(ctx context.Context, db *gorm.DB, nodeID uint, reason *string, action string) error {
-	return r.transitionNode(ctx, db, UpdateNodeStatusCommand{NodeID: nodeID, Reason: reason}, action)
-}
-
-// Check the source state in the write itself. A registration or a stale admin
-// action must never clear a ban committed after the caller last read the node.
-func (r *Runtime) transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusCommand, action string) error {
-	now := time.Now()
-	reason := normalizeOptionalReason(cmd.Reason)
-	var from []int
-	updates := map[string]interface{}{}
-	switch action {
-	case "ban":
-		from = []int{entity.NodeStatusNormal, entity.NodeStatusOffline, entity.NodeStatusForcedOffline}
-		updates["status"] = entity.NodeStatusBanned
-		updates["banned_at"] = now
-		updates["ban_reason"] = reason
-		updates["offline_at"] = now
-		updates["forced_offline_at"] = nil
-		updates["forced_offline_reason"] = nil
-	case "unban":
-		from = []int{entity.NodeStatusBanned}
-		updates["status"] = entity.NodeStatusNormal
-		updates["banned_at"] = nil
-		updates["ban_reason"] = nil
-		updates["forced_offline_at"] = nil
-		updates["forced_offline_reason"] = nil
-	case "force_offline":
-		from = []int{entity.NodeStatusNormal, entity.NodeStatusOffline}
-		updates["status"] = entity.NodeStatusForcedOffline
-		updates["offline_at"] = now
-		updates["forced_offline_at"] = now
-		updates["forced_offline_reason"] = reason
+func (r *Runtime) restoreNodeOnline(ctx context.Context, db *gorm.DB, nodeID uint, reason *string, auditAction string) error {
+	// The audit trail distinguishes manual and automatic recovery. All three
+	// callers must follow the same domain rule for restoring a forced logout.
+	switch auditAction {
 	case "restore_online", "register_restore_online", "auto_bind_restore_online":
-		from = []int{entity.NodeStatusForcedOffline}
-		updates["status"] = entity.NodeStatusNormal
-		updates["forced_offline_at"] = nil
-		updates["forced_offline_reason"] = nil
+		cmd := UpdateNodeStatusCommand{NodeID: nodeID, Reason: reason}
+		return r.transitionNode(ctx, db, cmd, entity.RestoreNodeOnline, auditAction)
 	default:
 		return ErrBadRequest("unknown node status action")
 	}
-	var before model.Node
-	err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").First(&before, cmd.NodeID).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+}
+
+func (r *Runtime) transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusCommand, action entity.NodeAction, auditAction string) error {
+	store := repository.Use(tx.WithContext(ctx))
+	status, err := store.LockNodeStatus(cmd.NodeID)
+	if repository.IsNotFound(err) {
 		return ErrNotFound("node not found")
 	}
 	if err != nil {
 		return WrapInternal("get node status failed", err)
 	}
-	query := tx.WithContext(ctx).Model(&model.Node{}).Where("id = ? AND status = ? AND status IN ?", cmd.NodeID, before.Status, from)
-	if action != "unban" {
-		query = query.Where("banned_at IS NULL")
-	}
-	result := query.Updates(updates)
-	if result.Error != nil {
-		return WrapInternal("update node status failed", result.Error)
-	}
-	if result.RowsAffected == 0 {
+	before := entity.Node{ID: cmd.NodeID, Status: status}
+	change, ok := before.Transition(action)
+	if !ok {
 		return ErrConflict("node status does not allow this operation")
 	}
 
-	if action == "ban" || action == "force_offline" {
-		if err := r.invalidateBindingAccess(tx.Where("node_id = ?", cmd.NodeID)); err != nil {
+	reason := normalizeOptionalReason(cmd.Reason)
+	applied, err := store.ApplyNodeTransition(cmd.NodeID, change, time.Now(), reason)
+	if err != nil {
+		return WrapInternal("update node status failed", err)
+	}
+	if !applied {
+		return ErrConflict("node status does not allow this operation")
+	}
+	if change.InvalidatesAccess() {
+		if err := r.invalidateBindingAccess(tx, repository.NodeBindings(cmd.NodeID)); err != nil {
 			return err
 		}
 	}
-	return recordAuditLog(ctx, tx, "node", cmd.NodeID, action, map[string]any{
-		"previous_status": before.Status, "status": updates["status"], "reason": reason,
+	return recordAuditLog(ctx, tx, "node", cmd.NodeID, auditAction, map[string]any{
+		"previous_status": change.From(), "status": change.To(), "reason": reason,
 	})
 }
 
@@ -328,16 +266,14 @@ func (s *NodeService) AddBinding(ctx context.Context, cmd AddBindingCommand) err
 
 	return s.rt.changeLicenseSeats(ctx, licenseID, nil, func(tx *gorm.DB) error {
 		// 检查 License 是否存在
-		var pLicense model.License
-		if err := tx.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
-			Where("id = ?", licenseID).
-			First(&pLicense).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+		pLicense, err := repository.Use(tx).LockBindingLicense(licenseID)
+		if err != nil {
+			if repository.IsNotFound(err) {
 				return ErrNotFound("license not found")
 			}
 			return WrapInternal("get license failed", err)
 		}
-		license := ToEntityLicense(&pLicense)
+		license := ToEntityLicense(pLicense)
 		switch license.CalculateStatus(time.Now()) {
 		case entity.StatusActive:
 		case entity.StatusInactive:
@@ -424,22 +360,21 @@ func (s *NodeService) UnbindByID(ctx context.Context, cmd UnbindCommand) error {
 	}
 	return s.rt.changeLicenseSeats(ctx, licenseID, match, func(tx *gorm.DB) error {
 		// 查找是否已有绑定关系
-		var binding model.NodeLicenseBinding
-		err := tx.Where("node_id = ? AND license_id = ?", nodeID, licenseID).
-			First(&binding).Error
+		store := repository.Use(tx)
+		binding, err := store.NodeBinding(nodeID, licenseID)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if repository.IsNotFound(err) {
 				return ErrNotFound("binding not found")
 			}
 			return WrapInternal("get binding failed", err)
 		}
-		if binding.Status == 0 {
+		if entity.BindingStatus(binding.Status) == entity.BindingStatusUnbound {
 			return nil
 		}
-		if err := tx.Model(&binding).Updates(unbindFields()).Error; err != nil {
+		if err := store.UnbindDevice(binding.ID, time.Now()); err != nil {
 			return WrapInternal("update binding failed", err)
 		}
-		if err := invalidateControlCommands(tx, "binding_id = ?", binding.ID); err != nil {
+		if err := invalidateBindingCommands(tx, binding.ID); err != nil {
 			return err
 		}
 		if err := decrementLicenseNodeCount(ctx, tx, licenseID); err != nil {

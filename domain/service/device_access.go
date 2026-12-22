@@ -3,14 +3,13 @@ package service
 import (
 	"context"
 	"crypto/hmac"
-	"database/sql"
 	"encoding/hex"
-	"errors"
 	"time"
 
 	"nexus-core/deviceidentity"
 	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 	"nexus-core/secureaccess"
 
 	"gorm.io/gorm"
@@ -53,7 +52,7 @@ func (s *AccessService) OpenSecure(ctx context.Context, appKey string, raw []byt
 		return ctx, nil, invalidDevice()
 	}
 	p, err := readApplication(ctx, s.rt.db(), appKey)
-	if errors.Is(err, sql.ErrNoRows) {
+	if repository.IsNotFound(err) {
 		return ctx, nil, invalidDevice()
 	}
 	if err != nil {
@@ -121,15 +120,16 @@ func (s *AccessService) claimProof(db *gorm.DB, req secureaccess.Request) error 
 	if req.IssuedAt < now-secureaccess.ClockSkewSeconds || req.IssuedAt > now+secureaccess.ClockSkewSeconds {
 		return invalidDevice()
 	}
-	r := db.Exec("INSERT INTO access_nonce(id,expires) VALUES (?,?) ON CONFLICT(id) DO NOTHING", req.AppKey+":"+req.RequestID, req.IssuedAt+secureaccess.ClockSkewSeconds)
-	if r.Error != nil {
-		return WrapInternal("claim request id", r.Error)
+	store := repository.Use(db)
+	claimed, err := store.ClaimAccessNonce(req.AppKey+":"+req.RequestID, req.IssuedAt+secureaccess.ClockSkewSeconds)
+	if err != nil {
+		return WrapInternal("claim request id", err)
 	}
-	if r.RowsAffected != 1 {
+	if !claimed {
 		return accessDenied(ErrorKindConflict, "request_replayed", "duplicate request")
 	}
 	if s.state().cleanupCounter.Add(1)%128 == 1 {
-		if err := db.Exec("DELETE FROM access_nonce WHERE rowid IN (SELECT rowid FROM access_nonce WHERE expires < ? LIMIT 512)", now).Error; err != nil {
+		if err := store.ExpireAccessNonces(now); err != nil {
 			return WrapInternal("expire request ids", err)
 		}
 	}
@@ -172,15 +172,15 @@ func enrollDevice(ctx context.Context, tx *gorm.DB, r *RegisterResult, wasForced
 	if p == nil {
 		return nil
 	}
-	var b model.NodeLicenseBinding
-	if err := tx.Where("node_id=? AND license_id=? AND status=?", r.NodeID, r.LicenseID, entity.BindingStatusBound).Take(&b).Error; err != nil {
+	store := repository.Use(tx)
+	b, err := store.BoundDeviceBinding(r.NodeID, r.LicenseID)
+	if err != nil {
 		return WrapInternal("load device binding", err)
 	}
 	if err := p.prepareDevice(r, &b, wasForced); err != nil {
 		return err
 	}
-	fields := map[string]any{"device_public": b.DevicePublic, "device_serial": b.DeviceSerial, "recovery_hash": "", "recovery_until": 0}
-	if err := tx.Model(&b).UpdateColumns(fields).Error; err != nil {
+	if err := store.BindDeviceKey(b.ID, b.DevicePublic, b.DeviceSerial); err != nil {
 		return WrapInternal("bind device key", err)
 	}
 	return nil
@@ -262,9 +262,8 @@ func (s *AccessService) Resume(ctx context.Context, device string, product uint,
 		if n == nil || n.ID != c.NodeID || !n.IsValid() || n.Status == entity.NodeStatusForcedOffline {
 			return invalidDevice()
 		}
-		var b model.NodeLicenseBinding
-		err = tx.Where("node_id=? AND license_id=? AND status=?", n.ID, license.ID, entity.BindingStatusBound).Take(&b).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		b, err := repository.Use(tx).BoundDeviceBinding(n.ID, license.ID)
+		if err != nil && !repository.IsNotFound(err) {
 			return WrapInternal("check enrollment", err)
 		}
 		if err != nil || !p.matches(&b) || b.SessionTokenHash == "" {

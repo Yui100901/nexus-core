@@ -2,15 +2,14 @@ package service
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"nexus-core/domain/entity"
 	"nexus-core/monitor"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ProductService 提供产品相关的业务逻辑服务
@@ -37,94 +36,72 @@ func (s *ProductService) CreateProduct(ctx context.Context, cmd CreateProductCom
 		Description: cmd.Description,
 	}
 	if err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := productRepo.Create(ctx, tx, pProduct); err != nil {
+		if err := repository.Use(tx).CreateProduct(pProduct); err != nil {
 			return err
 		}
 		return recordAuditLog(ctx, tx, "product", pProduct.ID, "create", map[string]any{"status": pProduct.Status})
 	}); err != nil {
 		return nil, err
 	}
-	return &ProductData{
-		ID:                    pProduct.ID,
-		Name:                  pProduct.Name,
-		Description:           pProduct.Description,
-		Status:                pProduct.Status,
-		MinSupportedVersionID: pProduct.MinSupportedVersionID,
-		Versions:              []ProductVersionData{},
-	}, nil
+	data := toProductData(pProduct, []ProductVersionData{})
+	return &data, nil
 }
 
 // GetProductDataByID 根据ID获取产品信息
 func (s *ProductService) GetProductDataByID(ctx context.Context, id uint) (*ProductData, error) {
-	pProduct, err := productRepo.GetByID(ctx, s.rt.db().WithContext(ctx), id)
+	store := repository.Use(s.rt.db().WithContext(ctx))
+	product, err := store.ProductByID(id)
+	if repository.IsNotFound(err) {
+		return nil, ErrNotFound("product not found")
+	}
 	if err != nil {
 		return nil, err
 	}
-	if pProduct == nil {
-		return nil, ErrNotFound("product not found")
+	versions, err := store.ProductVersionsByProducts([]uint{id})
+	if err != nil {
+		return nil, WrapInternal("list product versions failed", err)
 	}
-	return s.productDataFromModel(ctx, s.rt.db().WithContext(ctx), pProduct)
+	data := toProductData(product, make([]ProductVersionData, 0, len(versions)))
+	for i := range versions {
+		data.Versions = append(data.Versions, *toProductVersionData(&versions[i]))
+	}
+	return &data, nil
 }
 
 func (s *ProductService) ListProducts(ctx context.Context, cmd ListProductsCommand) ([]ProductData, error) {
-	query := s.rt.db().WithContext(ctx).Model(&model.Product{}).Order("id DESC")
-	if cmd.Name != nil && strings.TrimSpace(*cmd.Name) != "" {
-		query = query.Where("name LIKE ?", "%"+strings.TrimSpace(*cmd.Name)+"%")
-	}
-	if cmd.Status != nil {
-		query = query.Where("status = ?", *cmd.Status)
-	}
-	if cmd.Limit > 0 {
-		query = query.Limit(cmd.Limit)
-	}
-	if cmd.Offset > 0 {
-		query = query.Offset(cmd.Offset)
-	}
-
-	var products []model.Product
-	if err := query.Find(&products).Error; err != nil {
+	store := repository.Use(s.rt.db().WithContext(ctx))
+	products, err := store.ListProducts(repository.ProductFilter{
+		Name: cmd.Name, Status: cmd.Status, Page: repository.Page{Limit: cmd.Limit, Offset: cmd.Offset},
+	})
+	if err != nil {
 		return nil, WrapInternal("list products failed", err)
 	}
-
-	productIDs := make([]uint, 0, len(products))
+	ids := make([]uint, len(products))
 	for i := range products {
-		productIDs = append(productIDs, products[i].ID)
+		ids[i] = products[i].ID
 	}
-
-	versionsByProduct := map[uint][]ProductVersionData{}
-	if len(productIDs) > 0 {
-		var versions []model.ProductVersion
-		if err := s.rt.db().WithContext(ctx).
-			Where("product_id IN ?", productIDs).
-			Order("product_id ASC, release_date ASC, id ASC").
-			Find(&versions).Error; err != nil {
-			return nil, WrapInternal("list product versions failed", err)
-		}
-		for i := range versions {
-			item := toProductVersionData(&versions[i])
-			versionsByProduct[versions[i].ProductID] = append(versionsByProduct[versions[i].ProductID], *item)
-		}
+	versions, err := store.ProductVersionsByProducts(ids)
+	if err != nil {
+		return nil, WrapInternal("list product versions failed", err)
 	}
-
+	byProduct := make(map[uint][]ProductVersionData, len(products))
+	for i := range versions {
+		id := versions[i].ProductID
+		byProduct[id] = append(byProduct[id], *toProductVersionData(&versions[i]))
+	}
 	data := make([]ProductData, 0, len(products))
 	for i := range products {
-		data = append(data, ProductData{
-			ID:                    products[i].ID,
-			Name:                  products[i].Name,
-			Description:           products[i].Description,
-			Status:                products[i].Status,
-			MinSupportedVersionID: products[i].MinSupportedVersionID,
-			Versions:              versionsByProduct[products[i].ID],
-		})
+		data = append(data, toProductData(&products[i], byProduct[products[i].ID]))
 	}
 	return data, nil
 }
 
 // Reject unknown legacy values as well as both explicit suspension states.
 func requireEnabledProduct(status entity.ProductStatus) error {
-	switch status {
-	case entity.ProductStatusEnabled:
+	if status.Enabled() {
 		return nil
+	}
+	switch status {
 	case entity.ProductStatusDisabled:
 		return accessDenied(ErrorKindForbidden, "product_disabled", "product disabled")
 	case entity.ProductStatusDeprecated:
@@ -139,55 +116,45 @@ func (s *ProductService) UpdateProduct(ctx context.Context, cmd UpdateProductCom
 		return nil, ErrBadRequest("id is required")
 	}
 
-	updates := map[string]interface{}{}
+	patch := entity.ProductPatch{Description: cmd.Description}
 	if cmd.Name != nil {
 		name := strings.TrimSpace(*cmd.Name)
-		if name == "" {
-			return nil, ErrBadRequest("name is required")
-		}
-		updates["name"] = name
-	}
-	if cmd.Description != nil {
-		updates["description"] = cmd.Description
+		patch.Name = &name
 	}
 	if cmd.Status != nil {
-		switch entity.ProductStatus(*cmd.Status) {
-		case entity.ProductStatusEnabled, entity.ProductStatusDisabled, entity.ProductStatusDeprecated:
-			updates["status"] = *cmd.Status
-		default:
-			return nil, ErrBadRequest("product status must be 1, 2 or 3")
-		}
+		status := entity.ProductStatus(*cmd.Status)
+		patch.Status = &status
 	}
-	if len(updates) == 0 {
-		return nil, ErrBadRequest("no product fields to update")
+	if err := patch.Validate(); err != nil {
+		return nil, ErrBadRequest(err.Error())
 	}
 
 	change := func(tx *gorm.DB) error {
-		var before model.Product
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").Where("id = ?", cmd.ID).First(&before).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		previous, err := store.ProductStatusForUpdate(cmd.ID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("product not found")
 		}
 		if err != nil {
 			return WrapInternal("get product failed", err)
 		}
-		if err := tx.Model(&model.Product{}).Where("id = ?", cmd.ID).Updates(updates).Error; err != nil {
+		if err := store.UpdateProduct(cmd.ID, patch); err != nil {
 			return WrapInternal("update product failed", err)
 		}
 		audit := map[string]any{"name_changed": cmd.Name != nil, "description_changed": cmd.Description != nil}
 		if cmd.Status != nil {
-			audit["previous_status"] = before.Status
+			audit["previous_status"] = previous
 			audit["status"] = *cmd.Status
-			if entity.ProductStatus(*cmd.Status) != entity.ProductStatusEnabled {
-				if err := s.rt.invalidateBindingAccess(tx.Where("product_id = ?", cmd.ID)); err != nil {
-					return err
-				}
+		}
+		if patch.SuspendsAccess() {
+			if err := s.rt.invalidateBindingAccess(tx, repository.ProductBindings(cmd.ID)); err != nil {
+				return err
 			}
 		}
 		return recordAuditLog(ctx, tx, "product", cmd.ID, "update", audit)
 	}
 	var err error
-	if cmd.Status != nil && entity.ProductStatus(*cmd.Status) != entity.ProductStatusEnabled {
+	if patch.SuspendsAccess() {
 		err = s.rt.releaseAfterCommit(ctx, func(key *monitor.OnlineNodeKey) bool { return key.ProductID == cmd.ID }, change)
 	} else {
 		err = s.rt.db().WithContext(ctx).Transaction(change)
@@ -205,9 +172,9 @@ func (s *ProductService) SetMinSupportedVersion(ctx context.Context, cmd UpdateM
 		return ErrBadRequest("product_id and version_id are required")
 	}
 	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var version model.ProductVersion
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&version, cmd.VersionID).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		version, err := store.ProductVersionForUpdate(cmd.VersionID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("version not found")
 		}
 		if err != nil {
@@ -216,18 +183,17 @@ func (s *ProductService) SetMinSupportedVersion(ctx context.Context, cmd UpdateM
 		if version.ProductID != cmd.ProductID {
 			return ErrBadRequest("version does not belong to product")
 		}
-		if version.Status != int(entity.VersionStatusAvailable) || version.ReleaseDate == nil {
+		if !ToEntityVersion(version).IsAvailable() {
 			return ErrConflict("min supported version must be available")
 		}
-		var product model.Product
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, cmd.ProductID).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		product, err := store.ProductForUpdate(cmd.ProductID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("product not found")
 		}
 		if err != nil {
 			return WrapInternal("get product failed", err)
 		}
-		if err := tx.Model(&model.Product{}).Where("id = ?", product.ID).Update("min_supported_version_id", cmd.VersionID).Error; err != nil {
+		if err := store.SetProductMinimum(product.ID, cmd.VersionID); err != nil {
 			return WrapInternal("update min supported version failed", err)
 		}
 		return recordAuditLog(ctx, tx, "product", cmd.ProductID, "set_min_version", map[string]any{
@@ -240,62 +206,50 @@ func (s *ProductService) SetMinSupportedVersion(ctx context.Context, cmd UpdateM
 // 若产品仍有关联 License 或控制服务定义，则阻断删除，避免破坏授权和控制链路。
 func (s *ProductService) DeleteProduct(ctx context.Context, id uint) error {
 	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var product model.Product
-		err := tx.Where("id = ?", id).First(&product).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		product, err := store.ProductByID(id)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("product not found")
 		}
 		if err != nil {
 			return WrapInternal("get product failed", err)
 		}
 
-		var licenseCount int64
-		if err := tx.Model(&model.License{}).Where("product_id = ?", id).Count(&licenseCount).Error; err != nil {
+		licenseCount, err := store.CountProductLicenses(id)
+		if err != nil {
 			return WrapInternal("count product licenses failed", err)
 		}
 		if licenseCount > 0 {
 			return ErrConflict("product has licenses")
 		}
 
-		var controlServiceCount int64
-		if err := tx.Model(&model.ControlService{}).Where("product_id = ?", id).Count(&controlServiceCount).Error; err != nil {
+		controlServiceCount, err := store.CountProductControlServices(id)
+		if err != nil {
 			return WrapInternal("count product control services failed", err)
 		}
 		if controlServiceCount > 0 {
 			return ErrConflict("product has control services")
 		}
 
-		if err := tx.Where("product_id = ?", id).Delete(&model.ProductVersion{}).Error; err != nil {
+		if err := store.DeleteProductVersions(id); err != nil {
 			return WrapInternal("delete product versions failed", err)
 		}
-		if err := tx.Delete(&product).Error; err != nil {
+		if err := store.DeleteProduct(product); err != nil {
 			return WrapInternal("delete product failed", err)
 		}
 		return recordAuditLog(ctx, tx, "product", id, "delete", map[string]any{"previous_status": product.Status})
 	})
 }
 
-func (s *ProductService) productDataFromModel(ctx context.Context, db *gorm.DB, product *model.Product) (*ProductData, error) {
-	var versions []model.ProductVersion
-	if err := db.WithContext(ctx).
-		Where("product_id = ?", product.ID).
-		Order("release_date ASC, id ASC").
-		Find(&versions).Error; err != nil {
-		return nil, WrapInternal("list product versions failed", err)
-	}
-
-	data := &ProductData{
+func toProductData(product *model.Product, versions []ProductVersionData) ProductData {
+	return ProductData{
 		ID:                    product.ID,
 		Name:                  product.Name,
 		Description:           product.Description,
 		Status:                product.Status,
 		MinSupportedVersionID: product.MinSupportedVersionID,
-		Versions:              make([]ProductVersionData, 0, len(versions)),
+		Versions:              versions,
 	}
-	for i := range versions {
-		data.Versions = append(data.Versions, *toProductVersionData(&versions[i]))
-	}
-	return data, nil
 }
 
 func toProductVersionData(version *model.ProductVersion) *ProductVersionData {

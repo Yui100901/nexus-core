@@ -18,8 +18,11 @@ func TestSecureAccessTiming(t *testing.T) {
 	s, ctrl := secureScenario(t)
 	p, k := secureProfile(t, s, "enable"), secureSigner(t)
 	timing := ctrl.gate.timing
-	if timing == nil || timing.db == nil {
+	if timing == nil || timing.stats == nil {
 		t.Fatal("missing timing observer or connection pool")
+	}
+	if _, ok := timing.stats(); !ok {
+		t.Fatal("timing observer cannot read pool statistics")
 	}
 	var logs []string
 	timing.logf = func(format string, args ...any) {

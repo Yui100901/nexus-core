@@ -3,19 +3,19 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 
 	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
 )
 
 const (
-	NodeCapabilityStatusEnabled  = 1
-	NodeCapabilityStatusDisabled = 2
+	NodeCapabilityStatusEnabled  = int(entity.ServiceStatusEnabled)
+	NodeCapabilityStatusDisabled = int(entity.ServiceStatusDisabled)
 )
 
 func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNodeCapabilityCommand) (*NodeCapabilityData, error) {
@@ -46,11 +46,11 @@ func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNod
 		if err := s.validateControlBindingIn(ctx, tx, cmd.NodeID, id.bindingID, id.digest, serviceDef); err != nil {
 			return err
 		}
-		var existing model.NodeServiceCapability
-		err = tx.Where("node_id = ? AND service_identifier = ?", cmd.NodeID, capability.ServiceIdentifier).First(&existing).Error
+		store := repository.Use(tx)
+		existing, err := store.ControlCapability(cmd.NodeID, capability.ServiceIdentifier, false)
 		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			if err := tx.Create(&capability).Error; err != nil {
+		case repository.IsNotFound(err):
+			if err := store.InsertControlCapability(&capability); err != nil {
 				return WrapInternal("create node capability failed", err)
 			}
 		case err != nil:
@@ -59,27 +59,19 @@ func (s *ControlService) ReportNodeCapability(ctx context.Context, cmd ReportNod
 			capability.ID = existing.ID
 			// Only an unbound or legacy capability can be claimed by a different binding.
 			if existing.BindingID != 0 && existing.BindingID != id.bindingID {
-				var count int64
-				if err := tx.Model(&model.NodeLicenseBinding{}).
-					Where("id = ? AND status = ?", existing.BindingID, entity.BindingStatusBound).Count(&count).Error; err != nil {
+				bound, err := store.CapabilityOwnerBound(existing.BindingID)
+				if err != nil {
 					return WrapInternal("get capability owner failed", err)
 				}
-				if count != 0 {
+				if bound {
 					return ErrForbidden("capability belongs to another binding")
 				}
 			}
-			update := tx.Model(&existing).Where("binding_id = ?", existing.BindingID).Updates(map[string]interface{}{
-				"binding_id": id.bindingID,
-				"schema":     capability.Schema,
-				"protocol":   capability.Protocol,
-				"endpoint":   capability.Endpoint,
-				"status":     NodeCapabilityStatusEnabled,
-				"updated_at": time.Now(),
-			})
-			if update.Error != nil {
-				return WrapInternal("update node capability failed", update.Error)
+			changed, err := store.ReplaceControlCapability(existing.BindingID, &capability, time.Now())
+			if err != nil {
+				return WrapInternal("update node capability failed", err)
 			}
-			if update.RowsAffected == 0 {
+			if !changed {
 				return ErrConflict("capability binding changed")
 			}
 		}
@@ -98,18 +90,8 @@ func (s *ControlService) ListNodeCapabilities(ctx context.Context, nodeID uint) 
 }
 
 func (s *ControlService) ListNodeCapabilitiesPage(ctx context.Context, cmd ListNodeCapabilitiesCommand) ([]NodeCapabilityData, error) {
-	var capabilities []model.NodeServiceCapability
-	query := s.rt.db().WithContext(ctx).Order("id DESC")
-	if cmd.NodeID != 0 {
-		query = query.Where("node_id = ?", cmd.NodeID)
-	}
-	if cmd.Limit > 0 {
-		query = query.Limit(cmd.Limit)
-	}
-	if cmd.Offset > 0 {
-		query = query.Offset(cmd.Offset)
-	}
-	if err := query.Find(&capabilities).Error; err != nil {
+	capabilities, err := repository.Use(s.rt.db().WithContext(ctx)).ControlCapabilities(cmd.NodeID, repository.Page{Limit: cmd.Limit, Offset: cmd.Offset})
+	if err != nil {
 		return nil, WrapInternal("list node capabilities failed", err)
 	}
 
@@ -121,17 +103,14 @@ func (s *ControlService) ListNodeCapabilitiesPage(ctx context.Context, cmd ListN
 }
 
 func (s *ControlService) getEnabledNodeCapability(ctx context.Context, nodeID uint, identifier string) (*model.NodeServiceCapability, error) {
-	var capability model.NodeServiceCapability
-	err := s.rt.db().WithContext(ctx).
-		Where("node_id = ? AND service_identifier = ? AND status = ?", nodeID, identifier, NodeCapabilityStatusEnabled).
-		First(&capability).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	capability, err := repository.Use(s.rt.db().WithContext(ctx)).ControlCapability(nodeID, identifier, true)
+	if repository.IsNotFound(err) {
 		return nil, ErrNotFound("node capability not found")
 	}
 	if err != nil {
 		return nil, WrapInternal("get node capability failed", err)
 	}
-	return &capability, nil
+	return capability, nil
 }
 
 func validateNodeCapabilityCommand(cmd ReportNodeCapabilityCommand) error {

@@ -2,46 +2,35 @@ package service
 
 import (
 	"context"
+	"time"
+
 	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
 	"nexus-core/persistence/repository"
-	"time"
 
 	"gorm.io/gorm"
 )
 
-//
-// @Author yfy2001
-// @Date 2026/3/26 14 52
-//
-
-var (
-	productRepo        = repository.NewProductRepository()
-	productVersionRepo = repository.NewProductVersionRepository()
-	nodeRepo           = repository.NewNodeRepository()
-	licenseRepo        = repository.NewLicenseRepository()
-)
-
 // GetLicenseEntityByID 获取license实体
 func GetLicenseEntityByID(ctx context.Context, db *gorm.DB, id uint) (*entity.License, error) {
-	pLicense, err := licenseRepo.GetByID(ctx, db, id)
+	pLicense, err := repository.Use(db.WithContext(ctx)).LicenseByID(id)
+	if repository.IsNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
-	}
-	if pLicense == nil {
-		return nil, nil
 	}
 	return hydrateLicenseEntity(pLicense), nil
 }
 
 // GetLicenseEntityByKey 获取license实体
 func GetLicenseEntityByKey(ctx context.Context, db *gorm.DB, key string) (*entity.License, error) {
-	pLicense, err := licenseRepo.GetByKey(ctx, db, key)
+	pLicense, err := repository.Use(db.WithContext(ctx)).LicenseByKey(key)
+	if repository.IsNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
-	}
-	if pLicense == nil {
-		return nil, nil
 	}
 	return hydrateLicenseEntity(pLicense), nil
 }
@@ -74,24 +63,24 @@ func hydrateLicenseEntity(pLicense *model.License) *entity.License {
 
 // GetNodeEntityByID 获取node实体
 func GetNodeEntityByID(ctx context.Context, db *gorm.DB, id uint) (*entity.Node, error) {
-	pNode, err := nodeRepo.GetByID(ctx, db, id)
+	pNode, err := repository.Use(db.WithContext(ctx)).NodeByID(id)
+	if repository.IsNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
-	}
-	if pNode == nil {
-		return nil, nil
 	}
 	return ToEntityNode(pNode), nil
 }
 
 // GetNodeEntityByCode 获取node实体
 func GetNodeEntityByCode(ctx context.Context, db *gorm.DB, code string) (*entity.Node, error) {
-	pNode, err := nodeRepo.GetByDeviceCode(ctx, db, code)
+	pNode, err := repository.Use(db.WithContext(ctx)).NodeByDeviceCode(code)
+	if repository.IsNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
-	}
-	if pNode == nil {
-		return nil, nil
 	}
 	return ToEntityNode(pNode), nil
 }
@@ -108,14 +97,15 @@ func ToEntityNode(pNode *model.Node) *entity.Node {
 
 // GetProductEntityByID 获取产品实体
 func GetProductEntityByID(ctx context.Context, db *gorm.DB, id uint) (*entity.Product, error) {
-	pProduct, err := productRepo.GetByID(ctx, db, id)
+	store := repository.Use(db.WithContext(ctx))
+	pProduct, err := store.ProductByID(id)
+	if repository.IsNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	if pProduct == nil {
-		return nil, nil
-	}
-	pVersionList, err := productVersionRepo.ListByProductID(ctx, db, id)
+	pVersionList, err := store.ProductVersions(id)
 	if err != nil {
 		return nil, err
 	}
@@ -124,9 +114,11 @@ func GetProductEntityByID(ctx context.Context, db *gorm.DB, id uint) (*entity.Pr
 
 func ToEntityProduct(pProduct *model.Product, pVersionList []model.ProductVersion) *entity.Product {
 	var versionList []entity.Version
-	for _, v := range pVersionList {
-		version := *ToEntityVersion(&v)
-		versionList = append(versionList, version)
+	if len(pVersionList) > 0 {
+		versionList = make([]entity.Version, len(pVersionList))
+		for i := range pVersionList {
+			versionList[i] = *ToEntityVersion(&pVersionList[i])
+		}
 	}
 	return &entity.Product{
 		Status:                entity.ProductStatus(pProduct.Status),
