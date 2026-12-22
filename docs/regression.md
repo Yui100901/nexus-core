@@ -19,6 +19,8 @@ git diff --exit-code -- go.mod go.sum
 
 完整测试覆盖并发续期、重复通知、失效心跳拒绝、最后一席争用、超时重连与换机。TestSeatTimeoutHandoff 在测试实例内构造已超时席位，TestSeatExpiresWithLicenseWithoutAnotherHeartbeat 使用短期授权和真实后台定时器，TestDemoSessionLostConfirmation 模拟已成功上报但响应丢失。可用 -v -run 加用例名复查。
 
+服务端全量测试包含[模块依赖检查](backend.md#模块依赖约束)。可用 `go test -mod=readonly -count=1 ./internal/architecture` 单独运行。遇到禁止导入或调用时，根据报错中的包名和源码位置核对分层。修改存储逻辑时同时运行 `go test -mod=readonly -count=1 ./domain/entity ./persistence/repository ./domain/service`，覆盖纯规则、真实 SQLite 事务和服务编排。
+
 ## 管理台
 
 使用 Node.js 24 和 Python 3.12。在 web 目录执行以下命令。浏览器检查从 dist 加载构建产物并拦截 API，不依赖在线后端。

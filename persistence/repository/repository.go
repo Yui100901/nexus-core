@@ -3,20 +3,24 @@ package repository
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-//
-// @Author yfy2001
-// @Date 2026/3/5 09 53
-//
+// The old repository constructors return (nil, nil) when a row is absent.
+// Keep that convention at the compatibility boundary only.
+func optional[T any](row *T, err error) (*T, error) {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	return row, err
+}
 
 // GetOneByUniqueColumn 根据唯一列查询一条记录
 func GetOneByUniqueColumn[T any](ctx context.Context, db *gorm.DB, column string, value any) (*T, error) {
 	result, err := gorm.G[T](db).
-		Where(fmt.Sprintf("%s = ?", column), value).
+		Where("? = ?", clause.Column{Name: column}, value).
 		First(ctx)
 
 	if err != nil {
@@ -31,7 +35,7 @@ func GetOneByUniqueColumn[T any](ctx context.Context, db *gorm.DB, column string
 // DeleteByUniqueColumn 根据唯一列删除记录
 func DeleteByUniqueColumn[T any](ctx context.Context, db *gorm.DB, column string, value any) (int, error) {
 	rowsAffected, err := gorm.G[T](db).
-		Where(fmt.Sprintf("%s = ?", column), value).
+		Where("? = ?", clause.Column{Name: column}, value).
 		Delete(ctx)
 	return rowsAffected, err
 }
@@ -39,7 +43,7 @@ func DeleteByUniqueColumn[T any](ctx context.Context, db *gorm.DB, column string
 // FindByColumn 查找符合单列条件的记录（返回多条）
 func FindByColumn[T any](ctx context.Context, db *gorm.DB, column string, value any) ([]T, error) {
 	results, err := gorm.G[T](db).
-		Where(fmt.Sprintf("%s = ?", column), value).
+		Where("? = ?", clause.Column{Name: column}, value).
 		Find(ctx)
 	if err != nil {
 		return nil, err
@@ -64,7 +68,7 @@ func CountWhere(ctx context.Context, db *gorm.DB, model any, query string, args 
 func UpdateByColumn[T any](ctx context.Context, db *gorm.DB, column string, value any, updates any) (int, error) {
 	result := db.WithContext(ctx).
 		Model(new(T)).
-		Where(fmt.Sprintf("%s = ?", column), value).
+		Where("? = ?", clause.Column{Name: column}, value).
 		Updates(updates)
 	if result.Error != nil {
 		return 0, result.Error

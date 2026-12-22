@@ -6,9 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"nexus-core/domain/service"
 	"nexus-core/secureaccess"
-
-	"gorm.io/gorm"
 )
 
 // Parse the whole admission policy before attaching any handlers.
@@ -53,14 +52,14 @@ func readAccessSettings() (accessSettings, error) {
 	return s, nil
 }
 
-func (s accessSettings) gate(db *gorm.DB) *accessGate {
+func (s accessSettings) gate(rt *service.Runtime) *accessGate {
 	g := &accessGate{
 		active:  make(chan struct{}, s.concurrency),
 		waiting: make(chan struct{}, s.queueSize),
 		wait:    s.wait,
 	}
 	if s.timing {
-		g.timing = newAccessTiming(db)
+		g.timing = newAccessTiming(rt)
 	}
 	return g
 }

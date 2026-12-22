@@ -2,16 +2,14 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // Only scheduled drafts have a release date. An immediate release gets the
@@ -37,17 +35,22 @@ func (s *ProductService) CreateProductVersion(ctx context.Context, cmd CreatePro
 	}
 
 	err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		product, err := GetProductEntityByID(ctx, tx, cmd.ProductID)
+		store := repository.Use(tx)
+		exists, err := store.ProductExists(cmd.ProductID)
 		if err != nil {
 			return err
 		}
-		if product == nil {
+		if !exists {
 			return ErrNotFound("product not found")
 		}
-		if product.ExistsVersionCode(cmd.VersionCode) {
+		duplicate, err := store.ProductVersionCodeExists(cmd.ProductID, cmd.VersionCode)
+		if err != nil {
+			return err
+		}
+		if duplicate {
 			return ErrConflict("version code already exists")
 		}
-		if err := productVersionRepo.Create(ctx, tx, version); err != nil {
+		if err := store.CreateProductVersion(version); err != nil {
 			return err
 		}
 
@@ -77,9 +80,9 @@ func (s *ProductService) ReleaseVersion(ctx context.Context, cmd ReleaseNewVersi
 		return ErrBadRequest("invalid release_date")
 	}
 	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var v model.ProductVersion
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", cmd.VersionID).First(&v).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		v, err := store.ProductVersionForUpdate(cmd.VersionID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("version not found")
 		}
 		if err != nil {
@@ -88,21 +91,19 @@ func (s *ProductService) ReleaseVersion(ctx context.Context, cmd ReleaseNewVersi
 		if v.ProductID != cmd.ProductID {
 			return ErrBadRequest("version does not belong to product")
 		}
-		if v.Status != int(entity.VersionStatusUnreleased) {
+		if !ToEntityVersion(v).IsDraft() {
 			return ErrConflict("only unreleased versions can be published")
 		}
 
 		now := time.Now().UTC()
 		if cmd.ReleaseDate == nil {
-			return publishVersion(ctx, tx, &v, now, "release_version")
+			return publishVersion(ctx, tx, v, now, "release_version")
 		}
 		date := cmd.ReleaseDate.UTC()
 		if !date.After(now) {
-			return publishVersion(ctx, tx, &v, date, "release_version")
+			return publishVersion(ctx, tx, v, date, "release_version")
 		}
-		if err := tx.Model(&model.ProductVersion{}).
-			Where("id = ? AND status = ?", v.ID, entity.VersionStatusUnreleased).
-			Update("release_date", date).Error; err != nil {
+		if err := store.ScheduleProductVersion(v.ID, date); err != nil {
 			return WrapInternal("schedule version release failed", err)
 		}
 		return recordAuditLog(ctx, tx, "product", v.ProductID, "schedule_version_release", map[string]any{
@@ -114,21 +115,22 @@ func (s *ProductService) ReleaseVersion(ctx context.Context, cmd ReleaseNewVersi
 // The state transition, first minimum version and audit share one transaction.
 func publishVersion(ctx context.Context, tx *gorm.DB, v *model.ProductVersion, date time.Time, action string) error {
 	date = date.UTC()
-	result := tx.Model(&model.ProductVersion{}).
-		Where("id = ? AND product_id = ? AND status = ?", v.ID, v.ProductID, entity.VersionStatusUnreleased).
-		Updates(map[string]any{"status": entity.VersionStatusAvailable, "release_date": date})
-	if result.Error != nil {
-		return WrapInternal("release version failed", result.Error)
-	}
-	if result.RowsAffected != 1 {
+	release := ToEntityVersion(v)
+	if !release.PublishAt(date) {
 		return ErrConflict("version no longer unreleased")
 	}
-	if err := tx.Model(&model.Product{}).
-		Where("id = ? AND min_supported_version_id IS NULL", v.ProductID).
-		Update("min_supported_version_id", v.ID).Error; err != nil {
+	store := repository.Use(tx)
+	changed, err := store.PublishProductVersion(v.ProductID, v.ID, date)
+	if err != nil {
+		return WrapInternal("release version failed", err)
+	}
+	if !changed {
+		return ErrConflict("version no longer unreleased")
+	}
+	if err := store.InitializeProductMinimum(v.ProductID, v.ID); err != nil {
 		return WrapInternal("update min supported version failed", err)
 	}
-	v.Status, v.ReleaseDate = int(entity.VersionStatusAvailable), &date
+	v.Status, v.ReleaseDate = release.Status, release.ReleaseDate
 	return recordAuditLog(ctx, tx, "product", v.ProductID, action, map[string]any{
 		"version_id": v.ID, "release_date": date,
 	})
@@ -140,46 +142,25 @@ func (s *ProductService) ReleaseDueProductVersions(ctx context.Context) error {
 
 func (s *ProductService) releaseDueProductVersionsAt(ctx context.Context, now time.Time) error {
 	db := s.rt.db().WithContext(ctx)
-	pending := db.Select("id", "release_date").
-		Where("status = ? AND release_date IS NOT NULL", entity.VersionStatusUnreleased)
-	// SQLite orders DATETIME text by wall clock, ignoring historical offsets.
-	// Parse those rows before comparing instants and choosing the first minimum.
-	if db.Dialector.Name() != "sqlite" {
-		pending = pending.Where("release_date <= ?", now.UTC())
-	}
-	var versions []model.ProductVersion
-	if err := pending.Find(&versions).Error; err != nil {
+	versions, err := repository.Use(db).ScheduledProductVersions(now)
+	if err != nil {
 		return WrapInternal("list due product versions failed", err)
 	}
-	due := versions[:0]
-	for _, v := range versions {
-		if v.ReleaseDate != nil && !v.ReleaseDate.IsZero() && !v.ReleaseDate.After(now) {
-			due = append(due, v)
-		}
-	}
-	sort.Slice(due, func(i, j int) bool {
-		a, b := due[i], due[j]
-		if a.ReleaseDate.Equal(*b.ReleaseDate) {
-			return a.ID < b.ID
-		}
-		return a.ReleaseDate.Before(*b.ReleaseDate)
-	})
-	for _, candidate := range due {
+	for _, candidate := range entity.DueVersions(versions, now) {
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			// A different worker or administrator may have published, removed
 			// or rescheduled this version since the initial scan.
-			var v model.ProductVersion
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", candidate.ID).First(&v).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			v, err := repository.Use(tx).ProductVersionForUpdate(candidate.ID)
+			if repository.IsNotFound(err) {
 				return nil
 			}
 			if err != nil {
 				return WrapInternal("get scheduled version failed", err)
 			}
-			if v.Status != int(entity.VersionStatusUnreleased) || v.ReleaseDate == nil || !v.ReleaseDate.Equal(*candidate.ReleaseDate) {
+			if !ToEntityVersion(v).ScheduledFor(*candidate.ReleaseDate) {
 				return nil
 			}
-			return publishVersion(ctx, tx, &v, *v.ReleaseDate, "release_due_version")
+			return publishVersion(ctx, tx, v, *v.ReleaseDate, "release_due_version")
 		}); err != nil {
 			return err
 		}
@@ -217,26 +198,25 @@ func (s *ProductService) DeprecateVersion(ctx context.Context, cmd DeprecateVers
 		return ErrBadRequest("product_id and version_id are required")
 	}
 	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var version model.ProductVersion
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND product_id = ?", cmd.VersionID, cmd.ProductID).First(&version).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		version, err := store.OwnedProductVersionForUpdate(cmd.ProductID, cmd.VersionID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("version not found")
 		}
 		if err != nil {
 			return WrapInternal("get version failed", err)
 		}
-		var product model.Product
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, cmd.ProductID).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		product, err := store.ProductForUpdate(cmd.ProductID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("product not found")
 		}
 		if err != nil {
 			return WrapInternal("get product failed", err)
 		}
-		if product.MinSupportedVersionID != nil && *product.MinSupportedVersionID == cmd.VersionID {
+		if ToEntityProduct(product, nil).IsMinimumVersion(cmd.VersionID) {
 			return ErrConflict("min supported version cannot be deprecated")
 		}
-		if err := tx.Model(&model.ProductVersion{}).Where("id = ?", version.ID).Update("status", entity.VersionStatusDeprecated).Error; err != nil {
+		if err := store.DeprecateProductVersion(version.ID); err != nil {
 			return WrapInternal("deprecate version failed", err)
 		}
 		return recordAuditLog(ctx, tx, "product", cmd.ProductID, "deprecate_version", map[string]any{
@@ -251,28 +231,27 @@ func (s *ProductService) DeleteProductVersion(ctx context.Context, cmd DeletePro
 	}
 
 	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var product model.Product
-		err := tx.Where("id = ?", cmd.ProductID).First(&product).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		product, err := store.ProductByID(cmd.ProductID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("product not found")
 		}
 		if err != nil {
 			return WrapInternal("get product failed", err)
 		}
-		if product.MinSupportedVersionID != nil && *product.MinSupportedVersionID == cmd.VersionID {
+		if ToEntityProduct(product, nil).IsMinimumVersion(cmd.VersionID) {
 			return ErrConflict("min supported version cannot be deleted")
 		}
 
-		var version model.ProductVersion
-		err = tx.Where("id = ? AND product_id = ?", cmd.VersionID, cmd.ProductID).First(&version).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		version, err := store.ProductVersionByID(cmd.ProductID, cmd.VersionID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("version not found")
 		}
 		if err != nil {
 			return WrapInternal("get version failed", err)
 		}
 
-		if err := tx.Delete(&version).Error; err != nil {
+		if err := store.DeleteProductVersion(version); err != nil {
 			return WrapInternal("delete product version failed", err)
 		}
 		return recordAuditLog(ctx, tx, "product", cmd.ProductID, "delete_version", map[string]any{

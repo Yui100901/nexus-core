@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"nexus-core/domain/service"
 	"nexus-core/global"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestProductionReadinessAndMetrics(t *testing.T) {
@@ -46,7 +48,7 @@ func TestProductionReadinessAndMetrics(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err = checkReady(ctx, db); err == nil {
+	if err = (*service.Runtime)(nil).CheckReady(ctx); err == nil {
 		t.Fatal("starved connection reported ready")
 	}
 	held.Close()
@@ -71,7 +73,7 @@ func TestAccessCounters(t *testing.T) {
 	<-gate.active
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	operations{gate: gate, database: legacyDB}.metrics(c)
+	operations{gate: gate}.metrics(c)
 	body := w.Body.String()
 	if w.Code != http.StatusOK || strings.Contains(body, "secret-id") {
 		t.Fatal("invalid metrics")

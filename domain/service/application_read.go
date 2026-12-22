@@ -2,9 +2,10 @@ package service
 
 import (
 	"context"
-	"database/sql"
+	"errors"
 	"sync"
 
+	"nexus-core/persistence/repository"
 	"nexus-core/secureaccess"
 
 	"gorm.io/gorm"
@@ -14,7 +15,7 @@ import (
 // The key is removed BEFORE the SELECT, so a later request (including one
 // following a key rotation) can never reuse an earlier snapshot.
 type applicationReadKey struct {
-	pool   *sql.DB
+	pool   repository.PoolIdentity
 	appKey string
 }
 
@@ -25,20 +26,16 @@ type applicationRead struct {
 	retry   bool
 }
 
+var errLookupAborted = errors.New("application lookup aborted")
+
 var pendingApplications sync.Map // applicationReadKey -> *applicationRead
 
-func queryApplication(db *gorm.DB, key string) (secureaccess.Profile, error) {
-	var p secureaccess.Profile
-	err := db.Raw("SELECT product_id, app_key, signing_key, encryption_key FROM access_application WHERE app_key = ? LIMIT 1", key).
-		Row().Scan(&p.ProductID, &p.AppKey, &p.SigningKey, &p.EncryptionKey)
-	return p, err
-}
-
 func readApplication(ctx context.Context, db *gorm.DB, appKey string) (secureaccess.Profile, error) {
-	db = db.WithContext(ctx)
-	pool, ok := db.Statement.ConnPool.(*sql.DB)
-	if !ok || db.Dialector.Name() != "sqlite" || pool.Stats().MaxOpenConnections != 1 {
-		return queryApplication(db, appKey)
+	store := repository.Use(db.WithContext(ctx))
+	pool, ok := store.SingleSQLitePool()
+	if !ok {
+		app, err := store.ApplicationByKey(appKey)
+		return applicationProfile(app), err
 	}
 	key := applicationReadKey{pool, appKey}
 	for {
@@ -48,7 +45,7 @@ func readApplication(ctx context.Context, db *gorm.DB, appKey string) (secureacc
 		read := &applicationRead{done: make(chan struct{})}
 		other, waiting := pendingApplications.LoadOrStore(key, read)
 		if !waiting {
-			return read.execute(db, key)
+			return read.execute(ctx, store, key)
 		}
 		read = other.(*applicationRead)
 		select {
@@ -68,19 +65,15 @@ func readApplication(ctx context.Context, db *gorm.DB, appKey string) (secureacc
 	}
 }
 
-func (r *applicationRead) execute(db *gorm.DB, key applicationReadKey) (secureaccess.Profile, error) {
+func (r *applicationRead) execute(ctx context.Context, store repository.Store, key applicationReadKey) (secureaccess.Profile, error) {
 	// Use the existing caller and its deadline, never a background worker.
 	// Wake peers even if the pool cannot supply a connection.
 	defer close(r.done)
 	defer pendingApplications.CompareAndDelete(key, r)
-	r.err = sql.ErrConnDone
-	r.err = db.Connection(func(tx *gorm.DB) error {
-		pendingApplications.Delete(key)
-		var err error
-		r.profile, err = queryApplication(tx, key.appKey)
-		return err
-	})
-	if err := db.Statement.Context.Err(); err != nil {
+	r.err = errLookupAborted
+	app, err := store.QueuedApplicationByKey(key.appKey, func() { pendingApplications.Delete(key) })
+	r.profile, r.err = applicationProfile(app), err
+	if err := ctx.Err(); err != nil {
 		r.retry = r.err != nil
 		return secureaccess.Profile{}, err
 	}

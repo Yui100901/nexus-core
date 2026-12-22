@@ -12,10 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
-
 	"nexus-core/global"
+	"nexus-core/internal/totp"
 	"nexus-core/persistence/model"
+
+	"github.com/gin-gonic/gin"
 )
 
 const userFileEnv = "NEXUS_ADMIN_USERS_FILE"
@@ -161,8 +162,8 @@ func TestNamedAdministratorRoutes(t *testing.T) {
 	if !strings.Contains(session, `"role":"operator"`) || !strings.Contains(session, `"name":"ops"`) || !strings.Contains(session, `"otp_writes":true`) || strings.Contains(session, operator) || strings.Contains(session, "secret") {
 		t.Fatal("unsafe or missing administrator metadata")
 	}
-	codeA := totpCode([]byte(seedA), time.Now().Unix()/30)
-	codeO := totpCode([]byte(seedO), time.Now().Unix()/30)
+	codeA := totp.Code([]byte(seedA), time.Now().Unix()/30)
+	codeO := totp.Code([]byte(seedO), time.Now().Unix()/30)
 	call(403, operator, "POST", license+"/renew", renew)
 	call(403, operator, "POST", license+"/renew", renew, codeO, codeO)
 	call(403, operator, "POST", "/products", product, codeO)
@@ -194,7 +195,7 @@ func TestAdminOTPThrottlingRecoveryAndReplay(t *testing.T) {
 	setupControlAPITest(t)
 	// RFC 6238 Appendix B, SHA-1 vector truncated to six digits.
 	seed := []byte("12345678901234567890")
-	if got := totpCode(seed, 59/30); got != "287082" {
+	if got := totp.Code(seed, 59/30); got != "287082" {
 		t.Fatalf("wrong RFC vector %s", got)
 	}
 	user := adminUser{seed: seed}
@@ -203,7 +204,7 @@ func TestAdminOTPThrottlingRecoveryAndReplay(t *testing.T) {
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest("POST", "/products", nil)
 		c.Request.Header.Set("X-Nexus-OTP", code)
-		if user.requireOTP(c, global.DB, time.Unix(at, 0)) {
+		if user.requireOTP(c, nil, time.Unix(at, 0)) {
 			return 200
 		}
 		return w.Code
@@ -213,21 +214,21 @@ func TestAdminOTPThrottlingRecoveryAndReplay(t *testing.T) {
 			t.Fatal("expected denial")
 		}
 	}
-	if check(121, totpCode(seed, 4)) != 429 {
+	if check(121, totp.Code(seed, 4)) != 429 {
 		t.Fatal("missing attempt limit")
 	}
-	if check(180, totpCode(seed, 4)) != 403 {
+	if check(180, totp.Code(seed, 4)) != 403 {
 		t.Fatal("expired code accepted")
 	}
-	if check(180, totpCode(seed, 5)) != 200 {
+	if check(180, totp.Code(seed, 5)) != 200 {
 		t.Fatal("previous interval not accepted on recovery")
 	}
-	if check(180, totpCode(seed, 5)) != 403 {
+	if check(180, totp.Code(seed, 5)) != 403 {
 		t.Fatal("replay accepted")
 	}
 	results := make(chan int, 4)
 	for n := 0; n < 4; n++ {
-		go func() { results <- check(240, totpCode(seed, 8)) }()
+		go func() { results <- check(240, totp.Code(seed, 8)) }()
 	}
 	success := 0
 	for n := 0; n < 4; n++ {
@@ -241,7 +242,7 @@ func TestAdminOTPThrottlingRecoveryAndReplay(t *testing.T) {
 	if err := global.DB.Migrator().DropTable(&model.AdminOTP{}); err != nil {
 		t.Fatal(err)
 	}
-	if check(300, totpCode(seed, 10)) != 503 {
+	if check(300, totp.Code(seed, 10)) != 503 {
 		t.Fatal("expected denial on database failure")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 	"nexus-core/secureaccess"
 
 	"github.com/glebarez/sqlite"
@@ -53,11 +54,15 @@ func TestApplicationReadSharesOnlyPendingLookup(t *testing.T) {
 	requireSeatSuccess(t, err)
 	db, err := f.db.DB()
 	requireSeatSuccess(t, err)
+	identity, ok := repository.Use(f.db).SingleSQLitePool()
+	if !ok {
+		t.Fatal("expected a single SQLite connection")
+	}
 	var selects atomic.Int32
 	requireSeatSuccess(t, f.db.Callback().Row().Before("gorm:row").Register("test:profile", func(tx *gorm.DB) {
 		if strings.Contains(tx.Statement.SQL.String(), "FROM access_application WHERE app_key") {
 			selects.Add(1)
-			if _, ok := pendingApplications.Load(applicationReadKey{db, profile.AppKey}); ok {
+			if _, ok := pendingApplications.Load(applicationReadKey{identity, profile.AppKey}); ok {
 				t.Error("lookup still accepting callers during SELECT")
 			}
 		}

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"nexus-core/domain/entity"
-	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
 )
@@ -34,7 +34,7 @@ func (s *LicenseService) RenewLicense(ctx context.Context, cmd RenewLicenseComma
 	db := s.rt.db().WithContext(ctx)
 	for attempt := 1; attempt <= 12; attempt++ {
 		err := s.renewOnce(ctx, db, cmd)
-		if !errors.Is(err, errStaleLicense) && !sqliteContention(db, err) {
+		if !errors.Is(err, errStaleLicense) && !repository.Use(db).SQLiteContention(err) {
 			return err
 		}
 		select {
@@ -46,38 +46,16 @@ func (s *LicenseService) RenewLicense(ctx context.Context, cmd RenewLicenseComma
 	return ErrConflict("license changed concurrently, retry renewal")
 }
 
-// SQLite 文件库允许多个连接时，写者竞争可能早于版本条件判断返回 BUSY 或 LOCKED。
-func sqliteContention(db *gorm.DB, err error) bool {
-	var coded interface{ Code() int }
-	if err == nil || db.Dialector.Name() != "sqlite" || !errors.As(err, &coded) {
-		return false
-	}
-	code := coded.Code() & 0xff
-	return code == 5 || code == 6
-}
-
 func (s *LicenseService) renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error {
 	// Read both sides of an idempotent renewal in one snapshot, outside
 	// the write transaction. Release the connection before waiting for the
 	// license lock. A concurrent change still invalidates the CAS below.
-	var row struct {
-		model.License
-		PreviousHours *int
-	}
-	const fields = `license.id, license.lifecycle_version, license.status, license.validity_hours, license.expired_at`
-	query := db.Model(&model.License{}).Where("license.id = ?", cmd.ID)
-	if cmd.OperationID == "" {
-		query = query.Select(fields)
-	} else {
-		query = query.Select(fields+", r.extra_hours AS previous_hours").
-			Joins(`LEFT JOIN license_renewal AS r ON r.license_id = license.id AND r.operation_id = ?`, cmd.OperationID)
-	}
-	result := query.Find(&row)
-	if result.Error != nil {
-		return WrapInternal("get license failed", result.Error)
-	}
-	if result.RowsAffected == 0 {
+	row, err := repository.Use(db).LicenseForRenewal(cmd.ID, cmd.OperationID)
+	if repository.IsNotFound(err) {
 		return ErrNotFound("license not found")
+	}
+	if err != nil {
+		return WrapInternal("get license failed", err)
 	}
 	if row.Status == int(entity.StatusRevoked) {
 		return ErrForbidden("revoked license must be restored before renew")
@@ -96,36 +74,24 @@ func (s *LicenseService) renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLi
 	defer unlock()
 	now := time.Now()
 	license := ToEntityLicense(&row.License)
-	wasExpired := row.ExpiredAt != nil && !row.ExpiredAt.After(now)
+	wasExpired := license.LeaseEnded(now)
 	license.Renew(now, cmd.ExtraHours)
-	changes := map[string]any{
-		"validity_hours":    license.ValidityHours,
-		"expired_at":        license.ExpiredAt,
-		"lifecycle_version": gorm.Expr("lifecycle_version + 1"),
-	}
-	// Avoid rewriting SQLite's status index for a normal extension.
-	// Always include the original status in the update predicate.
-	if int(license.Status) != row.Status {
-		changes["status"] = int(license.Status)
-	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&model.License{}).
-			Where("id = ? AND lifecycle_version = ? AND status = ?", row.ID, row.LifecycleVersion, row.Status).
-			Updates(changes)
-		if result.Error != nil {
-			return WrapInternal("renew license failed", result.Error)
+		store := repository.Use(tx)
+		changed, err := store.ApplyRenewal(row, license)
+		if err != nil {
+			return WrapInternal("renew license failed", err)
 		}
-		if result.RowsAffected != 1 {
+		if !changed {
 			return errStaleLicense
 		}
 		if wasExpired || license.Status == entity.StatusExpired {
-			if err := s.rt.clearBindingSession(tx.Where("license_id = ?", license.ID), false); err != nil {
+			if err := s.rt.clearBindingSession(tx, repository.LicenseBindings(license.ID), false); err != nil {
 				return err
 			}
 		}
 		if cmd.OperationID != "" {
-			entry := model.LicenseRenewal{LicenseID: cmd.ID, OperationID: cmd.OperationID, ExtraHours: cmd.ExtraHours}
-			if err := tx.Create(&entry).Error; err != nil {
+			if err := store.RecordRenewal(cmd.ID, cmd.OperationID, cmd.ExtraHours); err != nil {
 				return WrapInternal("record renewal operation failed", err)
 			}
 		}

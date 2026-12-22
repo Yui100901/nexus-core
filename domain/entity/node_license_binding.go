@@ -40,3 +40,28 @@ func NewNodeLicenseBinding(nodeID, licenseID, productID uint) (*NodeLicenseBindi
 
 	return binding, nil
 }
+
+// BindingPlan distinguishes an idempotent repeat from a new enrollment.
+// A previously archived pair may still occupy its unique key and its cached
+// count may be stale. It must never count as an active registration.
+type BindingPlan uint8
+
+const (
+	InsertBinding BindingPlan = iota
+	KeepBinding
+	Rebind
+	RestoreArchivedBinding
+)
+
+func (b NodeLicenseBinding) PlanEnrollment(archived bool) BindingPlan {
+	switch {
+	case b.ID == 0:
+		return InsertBinding
+	case archived:
+		return RestoreArchivedBinding
+	case b.Status == BindingStatusBound:
+		return KeepBinding
+	default:
+		return Rebind
+	}
+}

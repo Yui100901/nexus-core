@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"github.com/gorilla/websocket"
 )
@@ -138,14 +139,12 @@ func (h *ControlWebSocketHub) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 		if conn.deliver(response) {
 			continue
 		}
-		var command model.ControlCommand
-		err := h.service.rt.db().WithContext(ctx).
-			Where("id = ? AND node_id = ? AND binding_id = ?", response.CommandID, nodeID, id.bindingID).Limit(1).Find(&command).Error
-		if err == nil && command.ID == 0 {
+		command, err := repository.Use(h.service.rt.db().WithContext(ctx)).ControlCommandForBinding(response.CommandID, nodeID, id.bindingID)
+		if repository.IsNotFound(err) {
 			continue
 		}
 		if err == nil {
-			err = h.service.applyControlCommandResponse(ctx, &command, response)
+			err = h.service.applyControlCommandResponse(ctx, command, response)
 		}
 		if err != nil && ErrorKindOf(err) == ErrorKindInternal {
 			// Reconnect and submit the same receipt by command ID.

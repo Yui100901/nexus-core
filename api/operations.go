@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -10,51 +9,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"nexus-core/domain/service"
+
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
-// The legacy API allows the default database to be assigned after routes
-// are built. Mounted applications bind a fixed database instead.
-type databaseSource func() *gorm.DB
-
 type operations struct {
-	gate     *accessGate
-	database databaseSource
-}
-
-func (o operations) pool() *sql.DB {
-	if db := o.database(); db != nil {
-		pool, err := db.DB()
-		if err == nil {
-			return pool
-		}
-	}
-	return nil
-}
-
-// A probe must not race changes to business data or depend on issued licenses.
-// Even an empty installation has all of these tables. The no-op write acquires
-// SQLite's writer lock and fails on a read-only connection. Never commit it.
-func checkReady(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "UPDATE license SET id = id WHERE 0"); err != nil {
-		return err
-	}
-	var rows int
-	err = tx.QueryRowContext(ctx, `SELECT
- EXISTS(SELECT id FROM product) +
- EXISTS(SELECT id FROM node_license_binding) +
- EXISTS(SELECT product_id FROM access_application) +
- EXISTS(SELECT id FROM access_nonce)`).Scan(&rows)
-	if err != nil {
-		return err
-	}
-	return tx.Rollback()
+	gate *accessGate
+	rt   *service.Runtime
 }
 
 // @Summary SQLite authorization readiness
@@ -66,7 +28,7 @@ func checkReady(ctx context.Context, db *sql.DB) error {
 func (o operations) ready(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 	defer cancel()
-	if pool := o.pool(); pool != nil && checkReady(ctx, pool) == nil && ctx.Err() == nil {
+	if o.rt.CheckReady(ctx) == nil && ctx.Err() == nil {
 		Success(c, gin.H{"status": "ready"})
 		return
 	}
@@ -116,8 +78,7 @@ nexus_go_heap_bytes %d
 # TYPE nexus_go_goroutines gauge
 nexus_go_goroutines %d
 `, g.stats.ok.Load(), g.stats.denied.Load(), g.stats.failed.Load(), g.stats.rejected.Load(), len(g.active), len(g.waiting), cap(g.waiting), m.HeapAlloc, runtime.NumGoroutine())
-	if pool := o.pool(); pool != nil {
-		s := pool.Stats()
+	if s, ok := o.rt.PoolStats(); ok {
 		fmt.Fprintf(&buf, `# TYPE nexus_db_in_use gauge
 nexus_db_in_use %d
 # TYPE nexus_db_wait_total counter

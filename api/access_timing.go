@@ -1,12 +1,11 @@
 package api
 
 import (
-	"database/sql"
 	"log"
 	"sync"
 	"time"
 
-	"gorm.io/gorm"
+	"nexus-core/domain/service"
 )
 
 // Only numeric, aggregate measurements. Never retain request IDs, credentials,
@@ -25,19 +24,14 @@ type accessTotals struct {
 type accessTiming struct {
 	mu       sync.Mutex
 	totals   accessTotals
-	db       *sql.DB
-	previous sql.DBStats
+	stats    func() (service.PoolStats, bool)
+	previous service.PoolStats
 	logf     func(string, ...any)
 }
 
-func newAccessTiming(database *gorm.DB) *accessTiming {
-	t := &accessTiming{logf: log.Printf}
-	if database != nil {
-		if pool, err := database.DB(); err == nil {
-			t.db = pool
-			t.previous = pool.Stats()
-		}
-	}
+func newAccessTiming(rt *service.Runtime) *accessTiming {
+	t := &accessTiming{logf: log.Printf, stats: rt.PoolStats}
+	t.previous, _ = t.stats()
 	return t
 }
 
@@ -66,11 +60,13 @@ func (t *accessTiming) add(sample accessSample, end time.Time) {
 	*a = accessTotals{}
 	var waits int64
 	var duration time.Duration
-	if t.db != nil {
-		current := t.db.Stats()
-		waits = current.WaitCount - t.previous.WaitCount
-		duration = current.WaitDuration - t.previous.WaitDuration
-		t.previous = current
+	if t.stats != nil {
+		current, ok := t.stats()
+		if ok {
+			waits = current.WaitCount - t.previous.WaitCount
+			duration = current.WaitDuration - t.previous.WaitDuration
+			t.previous = current
+		}
 	}
 	t.mu.Unlock()
 

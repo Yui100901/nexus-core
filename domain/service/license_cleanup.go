@@ -3,16 +3,15 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"nexus-core/domain/entity"
 	"nexus-core/monitor"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const cleanupBatchSize = 500
@@ -73,25 +72,16 @@ func (o LicenseCleanupOptions) eligible(row *model.License, now time.Time) (clea
 	return cleanupCandidate{}, false
 }
 
-func cleanupQuery(db *gorm.DB) *gorm.DB {
-	return db.Model(&model.License{}).Select("id", "product_id", "status", "lifecycle_version", "expired_at", "updated_at").Order("id")
-}
-
 func (s *LicenseService) PreviewLicenseCleanup(ctx context.Context, o LicenseCleanupOptions) (*LicenseCleanupPreview, error) {
 	now := time.Now()
 	if o.Cutoff.IsZero() || o.Cutoff.After(now) || o.AllProducts == (o.ProductID != 0) {
 		return nil, ErrBadRequest("provide a past cutoff and either product_id or all_products=true")
 	}
-	db := s.rt.db().WithContext(ctx)
-	query := cleanupQuery(db).Where("status IN ?", []entity.LicenseStatus{entity.StatusActive, entity.StatusExpired, entity.StatusRevoked})
-	if !o.AllProducts {
-		query = query.Where("product_id = ?", o.ProductID)
-	}
+	store := repository.Use(s.rt.db().WithContext(ctx))
 	out := &LicenseCleanupPreview{LicenseCleanupOptions: o}
 	snapshot := cleanupSnapshot{Options: o}
-	var rows []model.License
 	// Compare decoded instants, not SQLite's offset-bearing timestamp strings.
-	err := query.FindInBatches(&rows, cleanupBatchSize, func(_ *gorm.DB, _ int) error {
+	err := store.VisitCleanupBatches(o.ProductID, cleanupBatchSize, func(rows []model.License) {
 		for i := range rows {
 			c, ok := o.eligible(&rows[i], now)
 			if !ok {
@@ -108,8 +98,7 @@ func (s *LicenseService) PreviewLicenseCleanup(ctx context.Context, o LicenseCle
 				out.Expired++
 			}
 		}
-		return nil
-	}).Error
+	})
 	if err != nil {
 		return nil, WrapInternal("preview license cleanup failed", err)
 	}
@@ -118,13 +107,13 @@ func (s *LicenseService) PreviewLicenseCleanup(ctx context.Context, o LicenseCle
 		return nil, WrapInternal("encode license cleanup preview failed", err)
 	}
 	now = time.Now().UTC()
-	if err := db.Where("expires_at < ?", now).Delete(&model.LicenseCleanupPreview{}).Error; err != nil {
+	if err := store.RemoveExpiredCleanupPreviews(now); err != nil {
 		return nil, WrapInternal("expire old previews failed", err)
 	}
 	out.PreviewID, out.ExpiresAt = uuid.NewString(), now.Add(15*time.Minute)
-	if err := db.Create(&model.LicenseCleanupPreview{
+	if err := store.SaveCleanupPreview(&model.LicenseCleanupPreview{
 		ID: out.PreviewID, Operator: auditOperator(ctx), ExpiresAt: out.ExpiresAt, Snapshot: raw,
-	}).Error; err != nil {
+	}); err != nil {
 		return nil, WrapInternal("save license cleanup preview failed", err)
 	}
 	return out, nil
@@ -139,9 +128,9 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context, cmd LicenseCle
 	removed := make(map[uint]bool)
 	match := func(key *monitor.OnlineNodeKey) bool { return removed[key.LicenseID] }
 	err := s.rt.releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
-		var p model.LicenseCleanupPreview
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", cmd.PreviewID).First(&p).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		p, err := store.LockCleanupPreview(cmd.PreviewID)
+		if err != nil && !repository.IsNotFound(err) {
 			return err
 		}
 		now := time.Now()
@@ -157,7 +146,7 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context, cmd LicenseCle
 			result.Skipped = selected
 			return nil
 		}
-		if err := tx.Model(&p).Update("executed_at", now).Error; err != nil {
+		if err := store.MarkCleanupExecuted(p, now); err != nil {
 			return err
 		}
 		// Claim the preview before reading licenses. SQLite now holds the
@@ -168,8 +157,8 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context, cmd LicenseCle
 			ids = append(ids, c.ID)
 			expected[c.ID] = c
 		}
-		var rows []model.License
-		if err := cleanupQuery(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		rows, err := store.LockCleanupCandidates(ids)
+		if err != nil {
 			return err
 		}
 		ids = ids[:0]
@@ -214,29 +203,14 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context, cmd LicenseCle
 
 // archiveLicenseRows runs under the license locks inside the caller's audit transaction.
 func archiveLicenseRows(tx *gorm.DB, ids []uint) error {
-	if err := tx.Model(&model.NodeLicenseBinding{}).Where("license_id IN ?", ids).Updates(map[string]any{
-		"control_token_hash": "", "device_public": "", "device_serial": "", "recovery_hash": "", "recovery_until": 0,
-		"session_token_hash": "", "session_expires_ns": 0,
-		"seat_until_ns": 0, "seat_epoch": gorm.Expr("seat_epoch + 1"),
-	}).Error; err != nil {
+	store := repository.Use(tx)
+	if err := store.RemoveArchivedBindingSecrets(ids); err != nil {
 		return err
 	}
 	if err := invalidateLicenseCommands(tx, ids); err != nil {
 		return err
 	}
-	for _, rel := range []any{&model.NodeLicenseBinding{}, &model.LicenseProductScope{}, &model.LicenseServiceScope{}} {
-		if err := tx.Where("license_id IN ?", ids).Delete(rel).Error; err != nil {
-			return err
-		}
-	}
-	deletion := tx.Where("id IN ?", ids).Delete(&model.License{})
-	if deletion.Error != nil {
-		return deletion.Error
-	}
-	if deletion.RowsAffected != int64(len(ids)) {
-		return errors.New("license cleanup affected an unexpected number of rows")
-	}
-	return nil
+	return store.ArchiveLicenses(ids)
 }
 
 type ArchivedLicense struct {
@@ -248,12 +222,8 @@ type ArchivedLicense struct {
 }
 
 func (s *LicenseService) ArchivedLicenses(ctx context.Context, id uint, offset, limit int) ([]ArchivedLicense, error) {
-	query := s.rt.db().WithContext(ctx).Unscoped().Where("deleted_at IS NOT NULL")
-	if id != 0 {
-		query = query.Where("id = ?", id)
-	}
-	var rows []model.License
-	if err := query.Select("id", "product_id", "license_key", "status", "expired_at", "deleted_at").Order("deleted_at DESC, id DESC").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
+	rows, err := repository.Use(s.rt.db().WithContext(ctx)).ArchivedLicenses(id, offset, limit)
+	if err != nil {
 		return nil, WrapInternal("read license archive failed", err)
 	}
 	out := make([]ArchivedLicense, 0, len(rows))
@@ -271,12 +241,13 @@ type ArchivedLicenseRenewal struct {
 }
 
 func (s *LicenseService) ArchivedLicenseRenewals(ctx context.Context, id uint, offset, limit int) ([]ArchivedLicenseRenewal, error) {
-	var out []ArchivedLicenseRenewal
-	db := s.rt.db().WithContext(ctx)
-	archived := db.Unscoped().Model(&model.License{}).Select("id").Where("id = ? AND deleted_at IS NOT NULL", id)
-	if err := db.Model(&model.LicenseRenewal{}).Where("license_id IN (?)", archived).
-		Order("created_at DESC, operation_id").Offset(offset).Limit(limit).Find(&out).Error; err != nil {
+	rows, err := repository.Use(s.rt.db().WithContext(ctx)).ArchivedLicenseRenewals(id, offset, limit)
+	if err != nil {
 		return nil, WrapInternal("read archived renewal events failed", err)
+	}
+	out := make([]ArchivedLicenseRenewal, len(rows))
+	for i, row := range rows {
+		out[i] = ArchivedLicenseRenewal{OperationID: row.OperationID, ExtraHours: row.ExtraHours, CreatedAt: row.CreatedAt}
 	}
 	return out, nil
 }

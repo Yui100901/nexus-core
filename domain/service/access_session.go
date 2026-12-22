@@ -6,14 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"strings"
 	"time"
 
-	"nexus-core/domain/entity"
 	"nexus-core/monitor"
-	"nexus-core/persistence/licensekey"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
 )
@@ -51,14 +49,15 @@ func issueAccessSession(tx *gorm.DB, result *RegisterResult, previous string) er
 	if err != nil {
 		return err
 	}
-	res := tx.Model(&model.NodeLicenseBinding{}).
-		Where("node_id = ? AND license_id = ? AND product_id = ? AND status = ?", result.NodeID, result.LicenseID, result.ProductID, entity.BindingStatusBound).
-		Where("session_expires_ns <= ? OR session_token_hash = ?", now.UnixNano(), sessionDigest(previous)).
-		UpdateColumns(map[string]any{"session_token_hash": sessionDigest(result.SessionToken), "session_expires_ns": result.SessionExpiresAt.UnixNano()})
-	if res.Error != nil {
-		return WrapInternal("store access session failed", res.Error)
+	rotated, err := repository.Use(tx).RotateSession(repository.SessionRotation{
+		NodeID: result.NodeID, LicenseID: result.LicenseID, ProductID: result.ProductID,
+		NowNS: now.UnixNano(), ExpiresNS: result.SessionExpiresAt.UnixNano(),
+		PreviousDigest: sessionDigest(previous), Digest: sessionDigest(result.SessionToken),
+	})
+	if err != nil {
+		return WrapInternal("store access session failed", err)
 	}
-	if res.RowsAffected != 1 {
+	if !rotated {
 		return accessDenied(ErrorKindConflict, "session_active", "access session already active")
 	}
 	return nil
@@ -67,15 +66,14 @@ func issueAccessSession(tx *gorm.DB, result *RegisterResult, previous string) er
 // Resolve only the lock identity. Read the actual grant under its slot, since
 // renewal, registration or a downgrade may commit while admission is waiting.
 func licenseIDForKey(db *gorm.DB, key string) (uint, error) {
-	var license model.License
-	err := db.Select("id").Where("license_key = ?", licensekey.Storage(db, key)).Take(&license).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	id, err := repository.Use(db).LicenseIDForKey(key)
+	if repository.IsNotFound(err) {
 		return 0, accessDenied(ErrorKindBadRequest, "license_invalid", "invalid license")
 	}
 	if err != nil {
 		return 0, WrapInternal("get license failed", err)
 	}
-	return license.ID, nil
+	return id, nil
 }
 
 func heartbeatLicenseID(db *gorm.DB, sessionLicenseID uint, licenseKey, token string) (uint, error) {
@@ -91,45 +89,23 @@ func heartbeatLicenseID(db *gorm.DB, sessionLicenseID uint, licenseKey, token st
 	return sessionLicenseID, nil
 }
 
-// Include the digest and deadline in the UPDATE, even when extending the
-// session alongside a seat lease. A stale request cannot revive a session.
-func updateLiveSession(query *gorm.DB, fields map[string]any, token string, now time.Time) *gorm.DB {
-	next := now.Add(sessionIdleTimeout).UnixNano()
-	fields["session_expires_ns"] = gorm.Expr("CASE WHEN session_expires_ns < ? THEN ? ELSE session_expires_ns END", next, next)
-	return query.Where("session_token_hash = ? AND session_expires_ns > ?", sessionDigest(token), now.UnixNano()).
-		UpdateColumns(fields)
-}
-
 // Sliding idle timeout. Retry with the same bearer if a response is lost.
 func refreshAccessSession(tx *gorm.DB, binding *model.NodeLicenseBinding, token string, now time.Time) error {
 	next := now.Add(sessionIdleTimeout).UnixNano()
-	var res *gorm.DB
-	if tx.Dialector.Name() == "sqlite" {
-		// Fixed SQL on the serialized path. Keep the live bearer, deadline
-		// and soft-delete guards of updateLiveSession in the write itself.
-		res = tx.Exec(`UPDATE node_license_binding SET session_expires_ns = MAX(session_expires_ns, ?)
-			WHERE id = ? AND status = ? AND session_token_hash = ?
-			AND session_expires_ns > ? AND deleted_at IS NULL`,
-			next, binding.ID, entity.BindingStatusBound, sessionDigest(token), now.UnixNano())
-	} else {
-		query := tx.Model(&model.NodeLicenseBinding{}).Where("id = ? AND status = ?", binding.ID, entity.BindingStatusBound)
-		res = updateLiveSession(query, map[string]any{}, token, now)
+	store := repository.Use(tx)
+	digest := sessionDigest(token)
+	updated, err := store.RefreshSession(binding.ID, digest, now.UnixNano(), next)
+	if err != nil {
+		return WrapInternal("refresh access session failed", err)
 	}
-	if res.Error != nil {
-		return WrapInternal("refresh access session failed", res.Error)
-	}
-	if res.RowsAffected == 0 {
-		// MySQL can report no change when another heartbeat has already
-		// extended this same bearer further. Recheck its live identity.
-		var stored model.NodeLicenseBinding
-		err := tx.Select("session_expires_ns").Where("id = ? AND status = ? AND session_token_hash = ? AND session_expires_ns >= ?", binding.ID, entity.BindingStatusBound, sessionDigest(token), next).Take(&stored).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	if !updated {
+		next, err = store.ExtendedSessionExpiry(binding.ID, digest, next)
+		if repository.IsNotFound(err) {
 			return invalidAccessSession()
 		}
 		if err != nil {
 			return WrapInternal("verify access session failed", err)
 		}
-		next = stored.SessionExpiresNS
 	}
 	binding.SessionExpiresNS = max(binding.SessionExpiresNS, next)
 	return nil
@@ -137,25 +113,15 @@ func refreshAccessSession(tx *gorm.DB, binding *model.NodeLicenseBinding, token 
 
 // Invalidate in the management transaction. In shared mode even a legacy
 // key-only binding with no session or previous beat may have a pending write.
-func (r *Runtime) invalidateBindingAccess(query *gorm.DB) error {
-	return r.clearBindingSession(query, true)
+func (r *Runtime) invalidateBindingAccess(tx *gorm.DB, scope repository.BindingScope) error {
+	return r.clearBindingSession(tx, scope, true)
 }
 
 // Expiry ends a session and its seat. Unlike an explicit revocation, it does
 // not invalidate the device identity or require a new administrator grant.
-func (r *Runtime) clearBindingSession(query *gorm.DB, revokeDevice bool) error {
-	fields := map[string]any{"session_token_hash": "", "session_expires_ns": 0, "recovery_hash": "", "recovery_until": 0}
-	if revokeDevice {
-		fields["device_serial"] = ""
-	}
-	if r.databaseSeatsEnabled() {
-		query = query.Where("status = ? OR session_expires_ns > 0", entity.BindingStatusBound)
-		fields["seat_until_ns"] = 0
-		fields["seat_epoch"] = gorm.Expr("seat_epoch + 1")
-	} else {
-		query = query.Where("session_expires_ns > 0 OR recovery_until > 0 OR device_serial <> ''")
-	}
-	if err := query.Model(&model.NodeLicenseBinding{}).UpdateColumns(fields).Error; err != nil {
+func (r *Runtime) clearBindingSession(tx *gorm.DB, scope repository.BindingScope, revokeDevice bool) error {
+	policy := repository.SessionInvalidation{RevokeDevice: revokeDevice, DatabaseSeats: r.databaseSeatsEnabled()}
+	if err := repository.Use(tx).InvalidateSessions(scope, policy); err != nil {
 		return WrapInternal("invalidate binding access failed", err)
 	}
 	return nil
@@ -168,9 +134,8 @@ func (s *AccessService) RevokeSession(ctx context.Context, nodeID, licenseID uin
 	revoked := false
 	match := func(k *monitor.OnlineNodeKey) bool { return revoked && k.NodeID == nodeID && k.LicenseID == licenseID }
 	return s.rt.changeLicenseSeats(ctx, licenseID, match, func(tx *gorm.DB) error {
-		var binding model.NodeLicenseBinding
-		err := tx.Where("node_id = ? AND license_id = ? AND status = ?", nodeID, licenseID, entity.BindingStatusBound).Take(&binding).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		binding, err := repository.Use(tx).BoundDeviceBinding(nodeID, licenseID)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("binding not found")
 		}
 		if err != nil {
@@ -179,7 +144,7 @@ func (s *AccessService) RevokeSession(ctx context.Context, nodeID, licenseID uin
 		if binding.SessionExpiresNS == 0 {
 			return nil
 		}
-		if err := s.rt.invalidateBindingAccess(tx.Where("id = ?", binding.ID)); err != nil {
+		if err := s.rt.invalidateBindingAccess(tx, repository.OneBinding(binding.ID)); err != nil {
 			return err
 		}
 		revoked = true

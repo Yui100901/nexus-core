@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"nexus-core/deviceidentity"
-	"nexus-core/domain/entity"
 	"nexus-core/monitor"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 	"nexus-core/secureaccess"
 
 	"gorm.io/gorm"
@@ -33,8 +33,7 @@ func applicationProfile(app model.AccessApplication) secureaccess.Profile {
 }
 
 func application(db *gorm.DB, product uint) (model.AccessApplication, error) {
-	var app model.AccessApplication
-	err := db.Where("product_id = ?", product).Limit(1).Find(&app).Error
+	app, err := repository.Use(db).ProductApplication(product)
 	if err != nil {
 		return app, WrapInternal("read access policy", err)
 	}
@@ -46,14 +45,21 @@ func ProductAccessPolicy(ctx context.Context, product uint) (AccessPolicy, error
 	return (&AccessService{}).ProductAccessPolicy(ctx, product)
 }
 
+func requireApplicationProduct(db *gorm.DB, product uint) error {
+	exists, err := repository.Use(db).ProductExists(product)
+	if err != nil {
+		return WrapInternal("read product", err)
+	}
+	if !exists {
+		return ErrNotFound("product not found")
+	}
+	return nil
+}
+
 func (s *AccessService) ProductAccessPolicy(ctx context.Context, product uint) (AccessPolicy, error) {
 	db := s.rt.db().WithContext(ctx)
-	var row model.Product
-	if err := db.Select("id").Take(&row, product).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return AccessPolicy{}, ErrNotFound("product not found")
-		}
-		return AccessPolicy{}, WrapInternal("read product", err)
+	if err := requireApplicationProduct(db, product); err != nil {
+		return AccessPolicy{}, err
 	}
 	app, err := application(db, product)
 	if err != nil || app.ProductID == 0 {
@@ -148,8 +154,8 @@ func (a *accessState) directory() string {
 // ValidateApplicationKeys checks the actual files, ignoring any earlier
 // cache entries. Never try to disable authentication or regenerate lost keys.
 func ValidateApplicationKeys(db *gorm.DB) error {
-	var applications []model.AccessApplication
-	if err := db.Find(&applications).Error; err != nil {
+	applications, err := repository.Use(db).Applications()
+	if err != nil {
 		return errors.New("cannot read production application profiles")
 	}
 	for _, app := range applications {
@@ -220,12 +226,8 @@ func (s *AccessService) ConfigureAccess(ctx context.Context, id uint, action str
 	profile := keys.Profile(id, randomID())
 	var prior secureaccess.Profile
 	err = s.rt.releaseAfterCommit(ctx, func(k *monitor.OnlineNodeKey) bool { return k.ProductID == id }, func(tx *gorm.DB) error {
-		var product model.Product
-		if err := tx.Select("id").Take(&product, id).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound("product not found")
-			}
-			return WrapInternal("read product", err)
+		if err := requireApplicationProduct(tx, id); err != nil {
+			return err
 		}
 		old, err := application(tx, id)
 		if err != nil {
@@ -236,14 +238,15 @@ func (s *AccessService) ConfigureAccess(ctx context.Context, id uint, action str
 		}
 		prior = applicationProfile(old)
 		row := model.AccessApplication{ProductID: id, AppKey: profile.AppKey, SigningKey: profile.SigningKey, EncryptionKey: profile.EncryptionKey}
+		store := repository.Use(tx)
 		if action == "enable" {
-			err = tx.Create(&row).Error
+			err = store.CreateApplication(&row)
 		} else {
-			r := tx.Model(&model.AccessApplication{}).Where("product_id=? AND app_key=?", id, old.AppKey).Updates(&row)
-			if r.Error == nil && r.RowsAffected != 1 {
+			var rotated bool
+			rotated, err = store.RotateApplication(old.AppKey, &row)
+			if err == nil && !rotated {
 				return ErrConflict("access policy changed")
 			}
-			err = r.Error
 		}
 		if err != nil {
 			return WrapInternal("save application profile", err)
@@ -252,9 +255,7 @@ func (s *AccessService) ConfigureAccess(ctx context.Context, id uint, action str
 			return WrapInternal("save application keys", err)
 		}
 		// Changing trust roots invalidates all previously issued credentials.
-		if err := tx.Model(&model.NodeLicenseBinding{}).Where("product_id = ?", id).
-			UpdateColumns(map[string]any{"control_token_hash": "", "session_token_hash": "", "session_expires_ns": 0,
-				"seat_until_ns": 0, "seat_epoch": gorm.Expr("seat_epoch+1"), "recovery_hash": "", "recovery_until": 0}).Error; err != nil {
+		if err := store.ResetApplicationCredentials(id); err != nil {
 			return WrapInternal("invalidate application sessions", err)
 		}
 		return recordAuditLog(ctx, tx, "product", id, "access_"+action, map[string]any{"app_key": profile.AppKey})
@@ -283,10 +284,9 @@ func (s *AccessService) NewDeviceGrant(ctx context.Context, licenseID uint, code
 	var nodeID uint
 	var grant DeviceGrant
 	err := s.rt.changeLicenseSeats(ctx, licenseID, func(k *monitor.OnlineNodeKey) bool { return k.NodeID == nodeID && k.LicenseID == licenseID }, func(tx *gorm.DB) error {
-		var b model.NodeLicenseBinding
-		err := tx.Joins("JOIN node n ON n.id=node_license_binding.node_id AND n.deleted_at IS NULL").
-			Where("node_license_binding.license_id=? AND n.device_code=? AND node_license_binding.status=?", licenseID, code, entity.BindingStatusBound).Take(&b).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		store := repository.Use(tx)
+		b, err := store.BoundDeviceBindingByCode(licenseID, code)
+		if repository.IsNotFound(err) {
 			return ErrNotFound("active binding not found")
 		}
 		if err != nil {
@@ -301,15 +301,10 @@ func (s *AccessService) NewDeviceGrant(ctx context.Context, licenseID uint, code
 		}
 		nodeID = b.NodeID
 		grant = DeviceGrant{Grant: "grant_" + randomID(), ExpiresAt: time.Now().UTC().Add(10 * time.Minute)}
-		err = tx.Model(&b).UpdateColumns(map[string]any{
-			"recovery_hash": sessionDigest(grant.Grant), "recovery_until": grant.ExpiresAt.Unix(),
-			"device_serial": "", "license_forced_offline": true, "session_token_hash": "", "session_expires_ns": 0,
-			"control_token_hash": "", "seat_until_ns": 0, "seat_epoch": gorm.Expr("seat_epoch+1"),
-		}).Error
-		if err != nil {
+		if err := store.BeginDeviceRecovery(b.ID, sessionDigest(grant.Grant), grant.ExpiresAt.Unix()); err != nil {
 			return WrapInternal("invalidate device credentials", err)
 		}
-		if err := invalidateControlCommands(tx, "binding_id = ?", b.ID); err != nil {
+		if err := invalidateBindingCommands(tx, b.ID); err != nil {
 			return err
 		}
 		return recordAuditLog(ctx, tx, "license", licenseID, "issue_device_grant", map[string]any{"node_id": nodeID, "binding_id": b.ID})

@@ -7,8 +7,8 @@ import (
 
 	"nexus-core/domain/entity"
 	"nexus-core/monitor"
-	"nexus-core/persistence/licensekey"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 	"nexus-core/secureaccess"
 
 	"gorm.io/gorm"
@@ -167,9 +167,7 @@ func (s *AccessService) Register(ctx context.Context, cmd AccessCommand) (*Regis
 		// Only a successful access registration clears this binding's gate.
 		// A manual bind or another device's registration cannot restart it.
 		if !fresh {
-			if err := tx.Model(&model.NodeLicenseBinding{}).
-				Where("node_id = ? AND license_id = ? AND status = ? AND license_forced_offline = ?", node.ID, license.ID, entity.BindingStatusBound, true).
-				UpdateColumn("license_forced_offline", false).Error; err != nil {
+			if err := repository.Use(tx).ResumeLicenseBinding(node.ID, license.ID); err != nil {
 				return WrapInternal("resume license binding failed", err)
 			}
 		}
@@ -322,7 +320,7 @@ func (s *AccessService) admitHeartbeat(ctx context.Context, db *gorm.DB, license
 func (s *AccessService) admitHeartbeatSnapshot(ctx context.Context, db *gorm.DB, snapshot *heartbeatGrant, productID uint, deviceCode, licenseKey, sessionToken string, claimedTx bool) (*confirmedHeartbeat, error) {
 	var err error
 	license := hydrateLicenseEntity(&snapshot.License)
-	if license.ID == 0 || (sessionToken == "" && license.LicenseKey != licensekey.Storage(db, licenseKey)) {
+	if license.ID == 0 || (sessionToken == "" && !repository.Use(db).MatchesLicenseKey(license.LicenseKey, licenseKey)) {
 		if sessionToken != "" {
 			return nil, invalidAccessSession()
 		}
@@ -436,28 +434,18 @@ func (s *AccessService) getPendingControlSummary(ctx context.Context, binding *m
 	if scope.Mode == scopeNone {
 		return summary, nil
 	}
-	services := db.Model(&model.ControlService{}).Select("identifier").
-		Where("status = ? AND (product_id IS NULL OR product_id = ?)", ControlServiceStatusEnabled, scope.ProductID)
+	var allowed []string
 	if scope.Mode == scopeAllowlist {
-		services = services.Where("identifier IN ?", scope.ServiceIdentifiers)
+		// A nil filter means unrestricted. A specified but empty scope must
+		// never let pending commands for other services through.
+		if len(scope.ServiceIdentifiers) == 0 {
+			return summary, nil
+		}
+		allowed = scope.ServiceIdentifiers
 	}
-
-	// Count and page the same filtered set. A newer, disallowed command must
-	// neither disclose its ID nor crowd an allowed one out of the top ten.
-	var rows []struct {
-		ID    uint
-		Total int
-	}
-	if err := inFlightCommands(db).
-		Select("id, COUNT(*) OVER () AS total").
-		Where("node_id = ? AND binding_id = ?", binding.NodeID, binding.ID).
-		Where("service_identifier IN (?)", services).
-		Order("id DESC").Limit(10).Find(&rows).Error; err != nil {
+	summary.CommandIDs, summary.Count, err = repository.Use(db).PendingControlCommandIDs(binding.NodeID, binding.ID, scope.ProductID, allowed)
+	if err != nil {
 		return nil, WrapInternal("list pending control commands failed", err)
-	}
-	for _, row := range rows {
-		summary.Count = row.Total
-		summary.CommandIDs = append(summary.CommandIDs, row.ID)
 	}
 	return summary, nil
 }

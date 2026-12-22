@@ -2,10 +2,11 @@ package service
 
 import (
 	"context"
-	"errors"
+	"time"
+
 	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
-	"time"
+	"nexus-core/persistence/repository"
 
 	"gorm.io/gorm"
 )
@@ -18,32 +19,27 @@ func newBinding(nodeID, licenseID, productID uint, now time.Time) model.NodeLice
 }
 
 func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *entity.License, productID uint) (bool, error) {
-	var binding model.NodeLicenseBinding
-	// The pair is unique even for legacy soft-deleted rows. Only a live,
-	// bound row is an idempotent registration.
-	err := tx.WithContext(ctx).Unscoped().
-		Where("node_id = ? AND license_id = ?", nodeID, license.ID).
-		First(&binding).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	store := repository.Use(tx.WithContext(ctx))
+	binding, err := store.EnrollmentBinding(nodeID, license.ID)
+	if err != nil && !repository.IsNotFound(err) {
 		return false, WrapInternal("get binding failed", err)
 	}
-	if err == nil && !binding.DeletedAt.Valid && binding.Status == int(entity.BindingStatusBound) {
+	pair := entity.NodeLicenseBinding{ID: binding.ID, Status: entity.BindingStatus(binding.Status)}
+	plan := pair.PlanEnrollment(binding.DeletedAt.Valid)
+	switch plan {
+	case entity.KeepBinding:
 		return false, nil
-	}
-
-	if binding.DeletedAt.Valid {
-		// Older versions could leave the cached count out of sync with a
-		// hidden binding. Repair only this license before checking its limit.
-		var live int64
-		if err := tx.Model(&model.NodeLicenseBinding{}).
-			Where("license_id = ? AND status = ?", license.ID, entity.BindingStatusBound).Count(&live).Error; err != nil {
+	case entity.RestoreArchivedBinding:
+		// Only repair this license before checking its limit.
+		live, err := store.CountBoundNodes(license.ID)
+		if err != nil {
 			return false, WrapInternal("count active bindings failed", err)
 		}
-		if int(live) != license.CurrentNodeCount {
-			if err := tx.Model(&model.License{}).Where("id = ?", license.ID).Update("current_node_count", live).Error; err != nil {
+		if live != license.CurrentNodeCount {
+			if err := store.SetBoundNodeCount(license.ID, live); err != nil {
 				return false, WrapInternal("repair license node count failed", err)
 			}
-			license.CurrentNodeCount = int(live)
+			license.CurrentNodeCount = live
 		}
 	}
 
@@ -52,42 +48,25 @@ func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *e
 	}
 
 	now := time.Now()
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	if plan == entity.InsertBinding {
 		binding = newBinding(nodeID, license.ID, productID, now)
-		if err := tx.WithContext(ctx).Create(&binding).Error; err != nil {
+		if err := store.InsertBinding(&binding); err != nil {
 			return false, WrapInternal("create binding failed", err)
 		}
 	} else {
 		// A new enrollment may reuse a binding row. Never inherit an old
 		// endpoint or outstanding command from the previous enrollment.
-		if err := tx.WithContext(ctx).Model(&model.NodeServiceCapability{}).Where("binding_id = ?", binding.ID).
-			Updates(map[string]interface{}{"binding_id": 0, "status": NodeCapabilityStatusDisabled}).Error; err != nil {
+		if err := store.DetachBindingCapabilities(binding.ID, NodeCapabilityStatusDisabled); err != nil {
 			return false, WrapInternal("clear previous control capability failed", err)
 		}
-		if err := invalidateControlCommands(tx, "binding_id = ?", binding.ID); err != nil {
+		if err := invalidateBindingCommands(tx, binding.ID); err != nil {
 			return false, err
 		}
-		result := tx.WithContext(ctx).Unscoped().Model(&model.NodeLicenseBinding{}).
-			Where("id = ? AND (deleted_at IS NOT NULL OR status = ?)", binding.ID, entity.BindingStatusUnbound).
-			Updates(map[string]interface{}{
-				"deleted_at":         nil,
-				"product_id":         productID,
-				"status":             entity.BindingStatusBound,
-				"is_bound":           true,
-				"bound_at":           &now,
-				"unbound_at":         nil,
-				"seat_until_ns":      0,
-				"seat_epoch":         gorm.Expr("seat_epoch + 1"),
-				"control_token_hash": "",
-				"device_public":      "", "device_serial": "", "recovery_hash": "", "recovery_until": 0,
-				"session_token_hash": "",
-				"session_expires_ns": 0,
-				"updated_at":         now,
-			})
-		if result.Error != nil {
-			return false, WrapInternal("update binding failed", result.Error)
+		rebound, err := store.RebindDevice(binding.ID, productID, now)
+		if err != nil {
+			return false, WrapInternal("update binding failed", err)
 		}
-		if result.RowsAffected != 1 {
+		if !rebound {
 			return false, accessDenied(ErrorKindConflict, "registration_changed", "binding changed, retry registration")
 		}
 	}
@@ -97,26 +76,20 @@ func bindNodeToLicense(ctx context.Context, tx *gorm.DB, nodeID uint, license *e
 }
 
 func incrementLicenseNodeCount(ctx context.Context, tx *gorm.DB, licenseID uint) error {
-	result := tx.WithContext(ctx).Model(&model.License{}).
-		Where("id = ? AND (max_nodes = 0 OR current_node_count < max_nodes)", licenseID).
-		Update("current_node_count", gorm.Expr("current_node_count + ?", 1))
-	if result.Error != nil {
-		return WrapInternal("update license node count failed", result.Error)
+	reserved, err := repository.Use(tx.WithContext(ctx)).ReserveNodeSlot(licenseID)
+	if err != nil {
+		return WrapInternal("update license node count failed", err)
 	}
-	if result.RowsAffected == 0 {
+	if !reserved {
 		return accessDenied(ErrorKindConflict, "binding_limit_reached", "license has reached max nodes")
 	}
 	return nil
 }
 
 func decrementLicenseNodeCount(ctx context.Context, tx *gorm.DB, licenseID uint) error {
-	return tx.WithContext(ctx).Model(&model.License{}).
-		Where("id = ?", licenseID).
-		Update("current_node_count", gorm.Expr("CASE WHEN current_node_count > 0 THEN current_node_count - 1 ELSE 0 END")).Error
+	return repository.Use(tx.WithContext(ctx)).ReleaseNodeSlot(licenseID)
 }
 
 func resetLicenseNodeCount(ctx context.Context, tx *gorm.DB, licenseID uint) error {
-	return tx.WithContext(ctx).Model(&model.License{}).
-		Where("id = ?", licenseID).
-		Update("current_node_count", 0).Error
+	return repository.Use(tx.WithContext(ctx)).SetBoundNodeCount(licenseID, 0)
 }

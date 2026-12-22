@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"nexus-core/persistence/repository"
+
 	"gorm.io/gorm"
 )
 
@@ -15,7 +17,7 @@ func (s *AccessService) SecureHeartbeat(ctx context.Context, device string, prod
 		return nil, invalidDevice()
 	}
 	token := p.opened.Request.Token
-	if token == "" || s.rt.databaseSeatsEnabled() || s.rt.db().Dialector.Name() != "sqlite" {
+	if token == "" || s.rt.databaseSeatsEnabled() || !repository.Use(s.rt.db()).IsSQLite() {
 		if err := s.AcceptProof(ctx, product, device); err != nil {
 			return nil, err
 		}
@@ -83,7 +85,8 @@ func (s *AccessService) confirmSignedHeartbeat(ctx context.Context, p *devicePro
 		}
 		// Persist the replay claim even for rejected requests. A later node
 		// failure must undo the session update without undoing the claim.
-		if err := tx.Exec("SAVEPOINT heartbeat_write").Error; err != nil {
+		store := repository.Use(tx)
+		if err := store.MarkHeartbeatWrites(); err != nil {
 			return err
 		}
 		b, denied = s.admitHeartbeatSnapshot(ctx, tx, snapshot, product, device, "", req.Token, true)
@@ -91,7 +94,7 @@ func (s *AccessService) confirmSignedHeartbeat(ctx context.Context, p *devicePro
 			denied = ctx.Err()
 		}
 		if denied != nil {
-			return tx.Exec("ROLLBACK TO heartbeat_write").Error
+			return store.RollbackHeartbeatWrites()
 		}
 		return nil // COMMIT releases the SQLite savepoint.
 	})

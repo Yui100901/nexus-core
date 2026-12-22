@@ -11,7 +11,6 @@ import (
 	"nexus-core/domain/service"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 // AccessController 处理客户端心跳请求
@@ -26,12 +25,12 @@ type AccessController struct {
 	as           *service.AccessService
 }
 
-func newAccessController(rt *service.Runtime, db *gorm.DB, settings accessSettings) *AccessController {
+func newAccessController(rt *service.Runtime, settings accessSettings) *AccessController {
 	wsContext, closeSockets := context.WithCancel(context.Background())
 	return &AccessController{
 		wsContext:    wsContext,
 		closeSockets: closeSockets,
-		gate:         settings.gate(db),
+		gate:         settings.gate(rt),
 		offlineGrace: settings.grace,
 		as:           rt.Access(),
 	}

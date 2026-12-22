@@ -3,13 +3,10 @@ package api
 import (
 	"sync"
 
-	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
-
 	"nexus-core/global"
-)
 
-func legacyDB() *gorm.DB { return global.DB }
+	"github.com/gin-gonic/gin"
+)
 
 // WebEngine remains available to embedders that capture the default engine
 // before RegisterDefaultRoutes. Defer reading credentials until first use.
@@ -28,7 +25,7 @@ func legacyAuthorization() gin.HandlerFunc {
 	if err != nil {
 		panic(err)
 	}
-	return authorizeRequests(admins, legacyDB, nil)
+	return authorizeRequests(admins, nil)
 }
 
 // NewServer preserves middleware setup for custom route sets.
@@ -42,7 +39,7 @@ func NewServer() *gin.Engine {
 // Deprecated: use Settings.Mount to keep requests, seats and workers scoped to one app.
 func RegisterDefaultRoutes() *AccessController {
 	access := NewAccessController()
-	registerRoutes(WebEngine, global.GetConfig(), nil, access, legacyDB)
+	registerRoutes(WebEngine, global.GetConfig(), nil, access)
 	return access
 }
 
@@ -52,5 +49,5 @@ func NewAccessController() *AccessController {
 	if err != nil {
 		panic(err)
 	}
-	return newAccessController(nil, legacyDB(), settings)
+	return newAccessController(nil, settings)
 }

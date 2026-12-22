@@ -74,3 +74,33 @@ type AuditLog struct {
 	Operator     string
 	Data         string
 }
+
+// Valid reports whether this is a persisted capability or service state.
+func (s ServiceStatus) Valid() bool {
+	return s == ServiceStatusEnabled || s == ServiceStatusDisabled
+}
+
+// InFlightControlStatuses is shared by heartbeat summaries and invalidation.
+// A completed command is additionally protected by its completion timestamp.
+func InFlightControlStatuses() []ControlCommandStatus {
+	return []ControlCommandStatus{ControlCommandPending, ControlCommandSent, ControlCommandRunning}
+}
+
+// ResultSources determines which persisted states a result may replace. A
+// dispatch error must never overwrite a device's running or terminal receipt.
+// Unknown states fail closed. Use these values in the write predicate so a
+// receipt racing the dispatcher cannot be lost between a read and a write.
+func (target ControlCommandStatus) ResultSources(dispatchFailure bool) []ControlCommandStatus {
+	if dispatchFailure {
+		if target == ControlCommandFailed {
+			return []ControlCommandStatus{ControlCommandSent}
+		}
+		return nil
+	}
+	switch target {
+	case ControlCommandRunning, ControlCommandSucceeded, ControlCommandFailed, ControlCommandTimeout:
+		return []ControlCommandStatus{ControlCommandSent, ControlCommandRunning}
+	default:
+		return nil
+	}
+}

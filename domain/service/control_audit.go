@@ -8,9 +8,10 @@ import (
 	"reflect"
 	"time"
 
+	"nexus-core/domain/entity"
 	"nexus-core/persistence/model"
+	"nexus-core/persistence/repository"
 
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -18,7 +19,7 @@ import (
 // payloads, schemas, endpoint URLs and device error text out of both logs.
 func recordCommandEvent(ctx context.Context, tx *gorm.DB, command *model.ControlCommand, action, event string, status int) error {
 	entry := model.ControlCommandLog{CommandID: command.ID, NodeID: command.NodeID, Event: event, Status: status, Data: normalizeJSON(nil)}
-	if err := tx.Create(&entry).Error; err != nil {
+	if err := repository.Use(tx).InsertControlEvent(&entry); err != nil {
 		return WrapInternal("record control event failed", err)
 	}
 	fields := map[string]any{
@@ -45,10 +46,9 @@ func (s *ControlService) beginControlDispatch(ctx context.Context, command *mode
 		if err := s.validateControlBindingIn(ctx, tx, command.NodeID, command.BindingID, "", serviceDef); err != nil {
 			return err
 		}
-		var current model.NodeServiceCapability
-		err = tx.Select("updated_at").Where("binding_id = ? AND status = ?", command.BindingID, NodeCapabilityStatusEnabled).
-			First(&current, capability.ID).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && !current.UpdatedAt.Equal(capability.UpdatedAt) {
+		store := repository.Use(tx)
+		updated, err := store.ControlCapabilityVersion(capability.ID, command.BindingID)
+		if repository.IsNotFound(err) || err == nil && !updated.Equal(capability.UpdatedAt) {
 			return ErrConflict("control capability changed, refresh before dispatch")
 		}
 		if err != nil {
@@ -56,7 +56,7 @@ func (s *ControlService) beginControlDispatch(ctx context.Context, command *mode
 		}
 		event := "sent"
 		if !retry {
-			if err := tx.Create(command).Error; err != nil {
+			if err := store.InsertControlCommand(command); err != nil {
 				return WrapInternal("create control command failed", err)
 			}
 			if err := recordCommandEvent(ctx, tx, command, "create", "created", ControlCommandStatusPending); err != nil {
@@ -65,13 +65,11 @@ func (s *ControlService) beginControlDispatch(ctx context.Context, command *mode
 		} else {
 			event = "retry"
 		}
-		update := tx.Model(&model.ControlCommand{}).
-			Where("id = ? AND binding_id = ? AND status = ?", command.ID, command.BindingID, command.Status).
-			Updates(map[string]any{"status": ControlCommandStatusSent, "sent_at": now})
-		if update.Error != nil {
-			return WrapInternal("mark command sent failed", update.Error)
+		changed, err := store.MarkControlCommandSent(command, now)
+		if err != nil {
+			return WrapInternal("mark command sent failed", err)
 		}
-		if update.RowsAffected == 0 {
+		if !changed {
 			return ErrConflict("control command is no longer pending")
 		}
 		return recordCommandEvent(ctx, tx, command, "dispatch", event, ControlCommandStatusSent)
@@ -111,7 +109,7 @@ func sameJSON(a, b []byte) bool {
 }
 
 func (s *ControlService) saveControlResult(ctx context.Context, command *model.ControlCommand, action, event string, status int, message *string, data []byte, completedAt *time.Time) error {
-	var saved model.ControlCommand
+	var saved *model.ControlCommand
 	err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if action == "receipt" {
 			serviceDef, err := enabledControlService(tx, command.ServiceIdentifier)
@@ -122,23 +120,18 @@ func (s *ControlService) saveControlResult(ctx context.Context, command *model.C
 				return err
 			}
 		}
-		q := tx.Model(&model.ControlCommand{}).
-			Where("id = ? AND binding_id = ?", command.ID, command.BindingID)
-		if action == "dispatch_failed" {
-			q = q.Where("status = ?", ControlCommandStatusSent)
-		} else {
-			q = q.Where("status IN ?", []int{ControlCommandStatusSent, ControlCommandStatusRunning})
-		}
-		update := q.Updates(map[string]any{
-			"status": status, "result": datatypes.JSON(data), "error_message": message, "completed_at": completedAt,
+		store := repository.Use(tx)
+		changed, err := store.SaveControlResult(command.ID, command.BindingID, repository.ControlResult{
+			Status: entity.ControlCommandStatus(status), Data: data, Message: message, CompletedAt: completedAt, DispatchFailure: action == "dispatch_failed",
 		})
-		if update.Error != nil {
-			return WrapInternal("update control command result failed", update.Error)
+		if err != nil {
+			return WrapInternal("update control command result failed", err)
 		}
-		if err := tx.First(&saved, command.ID).Error; err != nil {
+		saved, err = store.ControlCommandByID(command.ID)
+		if err != nil {
 			return WrapInternal("read control command result failed", err)
 		}
-		if update.RowsAffected == 0 {
+		if !changed {
 			// A parallel receipt or HTTP retry must not overwrite a terminal
 			// result, nor generate a second success event.
 			if saved.BindingID == command.BindingID && (action == "dispatch_failed" || (saved.Status == status && reflect.DeepEqual(saved.ErrorMessage, message) && sameJSON(saved.Result, data))) {
@@ -149,7 +142,7 @@ func (s *ControlService) saveControlResult(ctx context.Context, command *model.C
 		return recordCommandEvent(ctx, tx, command, action, event, status)
 	})
 	if err == nil {
-		*command = saved
+		*command = *saved
 	}
 	return err
 }
