@@ -11,7 +11,7 @@ import (
 
 func TestSecureAccessTiming(t *testing.T) {
 	t.Setenv("NEXUS_ACCESS_TIMING", "0")
-	if newAccessGate().timing != nil {
+	if testAccessGate(t).timing != nil {
 		t.Fatal("timing should be disabled")
 	}
 	t.Setenv("NEXUS_ACCESS_TIMING", "1")

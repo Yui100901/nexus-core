@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +37,7 @@ func (c *AccessController) getPolicy(ctx *gin.Context) {
 		BadRequest(ctx, "invalid product")
 		return
 	}
-	p, err := service.ProductAccessPolicy(ctx.Request.Context(), id)
+	p, err := c.as.ProductAccessPolicy(ctx.Request.Context(), id)
 	if err != nil {
 		HandleError(ctx, err)
 		return
@@ -61,7 +59,7 @@ func (c *AccessController) changePolicy(ctx *gin.Context) {
 		BadRequest(ctx, "product, action and confirmation required")
 		return
 	}
-	p, err := service.ConfigureAccess(ctx.Request.Context(), id, cmd.Action)
+	p, err := c.as.ConfigureAccess(ctx.Request.Context(), id, cmd.Action)
 	if err != nil {
 		HandleError(ctx, err)
 		return
@@ -83,7 +81,7 @@ func (c *AccessController) deviceGrant(ctx *gin.Context) {
 		BadRequest(ctx, "device and confirmation required")
 		return
 	}
-	g, err := service.NewDeviceGrant(ctx.Request.Context(), id, cmd.DeviceCode)
+	g, err := c.as.NewDeviceGrant(ctx.Request.Context(), id, cmd.DeviceCode)
 	if err != nil {
 		HandleError(ctx, err)
 		return
@@ -143,7 +141,7 @@ func (c *AccessController) executeSecure(ctx context.Context, f accessFrame) (re
 	if timing != nil {
 		sample.enter = time.Now()
 	}
-	ctx, opened, err := service.OpenSecure(service.WithAuditOperator(ctx, "client"), f.AppKey, f.raw)
+	ctx, opened, err := c.as.OpenSecure(service.WithAuditOperator(ctx, "client"), f.AppKey, f.raw)
 	if err != nil {
 		return f.failure(err)
 	}
@@ -181,7 +179,7 @@ func (c *AccessController) runSecure(ctx context.Context, r secureaccess.Request
 		if !decodeAccessJSON(r.Data, &cmd) || binding.Validator.ValidateStruct(&cmd) != nil || !cmd.RequestSession {
 			return nil, service.ErrBadRequest("secure registration requires a key and request_session")
 		}
-		if err := service.AcceptProof(ctx, cmd.ProductID, cmd.DeviceCode); err != nil {
+		if err := c.as.AcceptProof(ctx, cmd.ProductID, cmd.DeviceCode); err != nil {
 			return nil, err
 		}
 		return c.as.Register(ctx, service.AccessCommand{ProductID: cmd.ProductID, DeviceCode: cmd.DeviceCode, VersionCode: cmd.VersionCode, LicenseKey: cmd.LicenseKey, RequestSession: true, PreviousSession: r.Token})
@@ -193,24 +191,11 @@ func (c *AccessController) runSecure(ctx context.Context, r secureaccess.Request
 		if r.Op == "heartbeat" {
 			return c.as.SecureHeartbeatWithGrace(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode, c.offlineGrace)
 		}
-		if err := service.AcceptProof(ctx, cmd.ProductID, cmd.DeviceCode); err != nil {
+		if err := c.as.AcceptProof(ctx, cmd.ProductID, cmd.DeviceCode); err != nil {
 			return nil, err
 		}
 		return c.as.Resume(ctx, cmd.DeviceCode, cmd.ProductID, cmd.VersionCode)
 	default:
 		return nil, service.ErrBadRequest("invalid secure operation")
 	}
-}
-
-// Validate the optional allowance at route setup, before opening a listener.
-func configuredOfflineGrace() time.Duration {
-	value, ok := os.LookupEnv("NEXUS_OFFLINE_GRACE_SECONDS")
-	if !ok {
-		return 0
-	}
-	seconds, err := strconv.ParseUint(value, 10, 16)
-	if err != nil || time.Duration(seconds)*time.Second > secureaccess.MaxGrace {
-		panic("NEXUS_OFFLINE_GRACE_SECONDS must be an integer between 0 and 120")
-	}
-	return time.Duration(seconds) * time.Second
 }

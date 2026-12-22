@@ -42,13 +42,27 @@ func singleCertificate(data []byte) (*x509.Certificate, error) {
 	return x509.ParseCertificate(b.Bytes)
 }
 
-// A configured but empty or unavailable trust anchor must never disable policy.
-func anchor() (*x509.Certificate, error) {
+// Policy fixes whether attestation is required and which local CA file is
+// authoritative. Re-read that file on each verification for rotation and
+// revocation. The zero value leaves the optional requirement disabled.
+type Policy struct {
+	path    string
+	enabled bool
+}
+
+// PolicyFromEnv preserves the distinction between an unset and empty path.
+// Validate the returned policy before opening a production listener.
+func PolicyFromEnv() Policy {
 	path, enabled := os.LookupEnv("NEXUS_DEVICE_CA_FILE")
-	if !enabled {
+	return Policy{path: path, enabled: enabled}
+}
+
+// A configured but empty or unavailable trust anchor must never disable policy.
+func (p Policy) anchor() (*x509.Certificate, error) {
+	if !p.enabled {
 		return nil, nil
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(p.path)
 	if err != nil {
 		return nil, errCA
 	}
@@ -73,7 +87,12 @@ func anchor() (*x509.Certificate, error) {
 
 // ValidateConfig checks the configured trust anchor before listening.
 func ValidateConfig() error {
-	_, err := anchor()
+	return PolicyFromEnv().ValidateConfig()
+}
+
+// ValidateConfig checks the selected trust anchor before listening.
+func (p Policy) ValidateConfig() error {
+	_, err := p.anchor()
 	return err
 }
 
@@ -88,7 +107,13 @@ func Verify(attestation, public string, productID uint, deviceCode string) error
 // VerifyWithDeadline also returns the earliest expiry of the authenticated
 // device certificate chain. A zero deadline with no error means no CA policy.
 func VerifyWithDeadline(attestation, public string, productID uint, deviceCode string) (time.Time, error) {
-	root, err := anchor()
+	return PolicyFromEnv().VerifyWithDeadline(attestation, public, productID, deviceCode)
+}
+
+// VerifyWithDeadline checks attestation against the current contents of the
+// selected CA file and returns the earliest authenticated chain expiry.
+func (p Policy) VerifyWithDeadline(attestation, public string, productID uint, deviceCode string) (time.Time, error) {
+	root, err := p.anchor()
 	if err != nil || root == nil {
 		return time.Time{}, err
 	}

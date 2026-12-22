@@ -203,7 +203,7 @@ func TestAdminOTPThrottlingRecoveryAndReplay(t *testing.T) {
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest("POST", "/products", nil)
 		c.Request.Header.Set("X-Nexus-OTP", code)
-		if user.requireOTP(c, time.Unix(at, 0)) {
+		if user.requireOTP(c, global.DB, time.Unix(at, 0)) {
 			return 200
 		}
 		return w.Code

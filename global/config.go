@@ -2,6 +2,7 @@ package global
 
 import (
 	"os"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -58,14 +59,10 @@ type ControlConfig struct {
 	NodeOnlineTTLSeconds   int `yaml:"node_online_ttl_seconds"`
 }
 
-var cfg *Config
-
-func LoadConfig() *Config {
-	if cfg != nil {
-		return cfg
-	}
-
-	cfg = &Config{
+// ReadDevelopmentConfig returns fresh settings for this invocation. Legacy
+// callers that share a mutable configuration still use LoadConfig below.
+func ReadDevelopmentConfig() *Config {
+	cfg := &Config{
 		Port: 8080,
 		DBConfig: &DBConfig{
 			DefaultDBName: "test",
@@ -117,9 +114,33 @@ func LoadConfig() *Config {
 	return cfg
 }
 
-func GetConfig() *Config {
-	if cfg == nil {
-		return LoadConfig()
+// Only legacy constructors share settings. Do not publish a partially
+// decoded configuration to other goroutines.
+var defaults struct {
+	sync.Mutex
+	cfg *Config
+}
+
+func LoadConfig() *Config {
+	defaults.Lock()
+	defer defaults.Unlock()
+	if defaults.cfg == nil {
+		defaults.cfg = ReadDevelopmentConfig()
 	}
-	return cfg
+	return defaults.cfg
+}
+
+func GetConfig() *Config { return LoadConfig() }
+
+// LoadProductionConfig also updates the legacy defaults for embedders.
+// The server uses ReadProductionConfig and keeps its settings private.
+func LoadProductionConfig() (*Config, error) {
+	cfg, err := ReadProductionConfig()
+	if err != nil {
+		return nil, err
+	}
+	defaults.Lock()
+	defaults.cfg = cfg
+	defaults.Unlock()
+	return cfg, nil
 }

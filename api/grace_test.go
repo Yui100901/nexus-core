@@ -12,7 +12,10 @@ import (
 func TestGraceConfiguration(t *testing.T) {
 	const key = "NEXUS_OFFLINE_GRACE_SECONDS"
 	t.Setenv(key, "")
-	if err := os.Unsetenv(key); err != nil || configuredOfflineGrace() != 0 {
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	if settings, err := readAccessSettings(); err != nil || settings.grace != 0 {
 		t.Fatal("grace must be disabled by default")
 	}
 	for _, raw := range []string{"", "-1", "121", "2m", "1.5", "18446744073709551616"} {

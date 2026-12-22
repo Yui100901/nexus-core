@@ -73,9 +73,9 @@ func validBroker(raw string, local bool) bool {
 	return u.Scheme == "ssl" || (local && u.Scheme == "tcp" && net.ParseIP(u.Hostname()).IsLoopback())
 }
 
-func listen(server *http.Server) error {
+func serve(server *http.Server, listener net.Listener) error {
 	if server.TLSConfig != nil {
-		return server.ListenAndServeTLS("", "")
+		return server.ServeTLS(listener, "", "")
 	}
-	return server.ListenAndServe()
+	return server.Serve(listener)
 }

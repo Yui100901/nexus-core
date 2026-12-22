@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"nexus-core/global"
-	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 )
 
@@ -43,19 +41,27 @@ type NodeHeartbeatData struct {
 	OfflineAt  *time.Time `json:"offline_at"`
 }
 
-type MonitorService struct{}
+type MonitorService struct {
+	rt *Runtime
+}
 
+// Monitor 从当前应用的席位和设备数据生成在线统计。
+func (r *Runtime) Monitor() *MonitorService {
+	return &MonitorService{rt: r}
+}
+
+// Deprecated: use Runtime.Monitor to bind a specific application instance.
 func NewMonitorService() *MonitorService {
-	return &MonitorService{}
+	return (*Runtime)(nil).Monitor()
 }
 
 func (s *MonitorService) GetOnlineSummary(ctx context.Context) (*OnlineSummaryData, error) {
 	var nodes []OnlineNodeData
 	var err error
-	if global.DatabaseSeatsEnabled() {
-		nodes, err = databaseOnlineNodes(ctx)
+	if s.rt.databaseSeatsEnabled() {
+		nodes, err = s.databaseOnlineNodes(ctx)
 	} else {
-		nodes, err = localOnlineNodes(ctx)
+		nodes, err = s.localOnlineNodes(ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -83,9 +89,9 @@ func onlineCounts(values map[uint]int) []OnlineCountData {
 	return counts
 }
 
-func localOnlineNodes(ctx context.Context) ([]OnlineNodeData, error) {
-	monitor.GlobalMonitor.ExpireDue()
-	snapshot := monitor.GlobalStat.Snapshot()
+func (s *MonitorService) localOnlineNodes(ctx context.Context) ([]OnlineNodeData, error) {
+	s.rt.monitor().ExpireDue()
+	snapshot := s.rt.stat().Snapshot()
 
 	// Resolve names in batches so online stats contain only stable internal IDs.
 	deviceCodes := make(map[uint]string)
@@ -99,7 +105,7 @@ func localOnlineNodes(ctx context.Context) ([]OnlineNodeData, error) {
 	for len(nodeIDs) > 0 {
 		n := min(len(nodeIDs), 500)
 		var batch []model.Node
-		if err := global.DB.WithContext(ctx).Select("id", "device_code").Where("id IN ?", nodeIDs[:n]).Find(&batch).Error; err != nil {
+		if err := s.rt.db().WithContext(ctx).Select("id", "device_code").Where("id IN ?", nodeIDs[:n]).Find(&batch).Error; err != nil {
 			return nil, WrapInternal("get online nodes failed", err)
 		}
 		for _, node := range batch {
@@ -129,7 +135,7 @@ func (s *MonitorService) ListNodeHeartbeatsPage(ctx context.Context, limit int, 
 		limit = 50
 	}
 
-	query := global.DB.WithContext(ctx).
+	query := s.rt.db().WithContext(ctx).
 		Order("last_seen_at IS NULL ASC, last_seen_at DESC, id DESC").
 		Limit(limit)
 	if offset > 0 {

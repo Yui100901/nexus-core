@@ -113,16 +113,13 @@ func readAdminUsers(path string) ([]adminUser, error) {
 	return users, nil
 }
 
-func loadAdmins() adminDirectory {
+func loadAdmins() (adminDirectory, error) {
 	path, ok := os.LookupEnv("NEXUS_ADMIN_USERS_FILE")
 	if !ok {
-		return adminDirectory{legacy: strings.TrimSpace(os.Getenv("NEXUS_ADMIN_TOKEN"))}
+		return adminDirectory{legacy: strings.TrimSpace(os.Getenv("NEXUS_ADMIN_TOKEN"))}, nil
 	}
 	users, err := readAdminUsers(path)
-	if err != nil {
-		panic(err)
-	}
-	return adminDirectory{users: users}
+	return adminDirectory{users: users}, err
 }
 
 func (d adminDirectory) identity(token string) *adminUser {

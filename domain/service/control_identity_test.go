@@ -73,7 +73,7 @@ func TestControlRequiresCurrentBindingAndScope(t *testing.T) {
 				_, err = cs.CompleteControlCommand(nodeCtx, CompleteControlCommandCommand{CommandID: cmd.ID, Status: "success"})
 				assertAppError(t, err, ErrorKindForbidden)
 				if state != "denied_service" {
-					assertAppError(t, identity.authorize(nodeCtx, nodeID, nil), ErrorKindForbidden)
+					assertAppError(t, cs.authorizeNode(nodeCtx, identity, nodeID, nil), ErrorKindForbidden)
 				}
 			})
 		}
@@ -118,13 +118,13 @@ func TestControlCredentialCannotBorrowAnotherBinding(t *testing.T) {
 		}
 		_, err = cs.ReportNodeCapability(other, capability)
 		assertAppError(t, err, ErrorKindForbidden)
-		assertAppError(t, authorizeControlResponse(other, &model.ControlCommand{NodeID: nodeID, BindingID: nodeFromContext(nodeCtx).bindingID, ServiceIdentifier: "restart_process", Status: ControlCommandStatusSent}), ErrorKindForbidden)
+		assertAppError(t, cs.authorizeControlResponse(other, &model.ControlCommand{NodeID: nodeID, BindingID: nodeFromContext(nodeCtx).bindingID, ServiceIdentifier: "restart_process", Status: ControlCommandStatusSent}), ErrorKindForbidden)
 		if otherProduct {
 			def, err := cs.getEnabledControlService(ctx, "restart_process")
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertAppError(t, nodeFromContext(other).authorize(other, nodeID, def), ErrorKindForbidden)
+			assertAppError(t, cs.authorizeNode(other, nodeFromContext(other), nodeID, def), ErrorKindForbidden)
 		}
 	}
 }

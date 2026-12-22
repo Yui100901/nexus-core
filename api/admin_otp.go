@@ -13,7 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"nexus-core/global"
+	"gorm.io/gorm"
 	"nexus-core/persistence/model"
 )
 
@@ -29,7 +29,7 @@ func totpCode(seed []byte, step int64) string {
 	return fmt.Sprintf("%06d", code%1000000)
 }
 
-func (u *adminUser) requireOTP(c *gin.Context, now time.Time) bool {
+func (u *adminUser) requireOTP(c *gin.Context, database *gorm.DB, now time.Time) bool {
 	codes := c.Request.Header.Values("X-Nexus-OTP")
 	if len(codes) != 1 || len(codes[0]) != 6 || len(u.seed) == 0 {
 		Forbidden(c, "需要六位动态验证码")
@@ -39,10 +39,10 @@ func (u *adminUser) requireOTP(c *gin.Context, now time.Time) bool {
 		JSON(c, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "无法验证动态验证码", nil)
 		return false
 	}
-	if global.DB == nil {
+	if database == nil {
 		return unavailable()
 	}
-	db := global.DB.WithContext(c.Request.Context())
+	db := database.WithContext(c.Request.Context())
 	id := sha256.Sum256(u.seed)
 	key := hex.EncodeToString(id[:])
 	// Reserve one attempt atomically before verifying. A new process, second

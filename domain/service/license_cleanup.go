@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"nexus-core/domain/entity"
-	"nexus-core/global"
 	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 
@@ -83,7 +82,7 @@ func (s *LicenseService) PreviewLicenseCleanup(ctx context.Context, o LicenseCle
 	if o.Cutoff.IsZero() || o.Cutoff.After(now) || o.AllProducts == (o.ProductID != 0) {
 		return nil, ErrBadRequest("provide a past cutoff and either product_id or all_products=true")
 	}
-	db := global.DB.WithContext(ctx)
+	db := s.rt.db().WithContext(ctx)
 	query := cleanupQuery(db).Where("status IN ?", []entity.LicenseStatus{entity.StatusActive, entity.StatusExpired, entity.StatusRevoked})
 	if !o.AllProducts {
 		query = query.Where("product_id = ?", o.ProductID)
@@ -139,7 +138,7 @@ func (s *LicenseService) CleanInvalidLicense(ctx context.Context, cmd LicenseCle
 	result := &LicenseCleanupResult{}
 	removed := make(map[uint]bool)
 	match := func(key *monitor.OnlineNodeKey) bool { return removed[key.LicenseID] }
-	err := releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
+	err := s.rt.releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
 		var p model.LicenseCleanupPreview
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", cmd.PreviewID).First(&p).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -249,7 +248,7 @@ type ArchivedLicense struct {
 }
 
 func (s *LicenseService) ArchivedLicenses(ctx context.Context, id uint, offset, limit int) ([]ArchivedLicense, error) {
-	query := global.DB.WithContext(ctx).Unscoped().Where("deleted_at IS NOT NULL")
+	query := s.rt.db().WithContext(ctx).Unscoped().Where("deleted_at IS NOT NULL")
 	if id != 0 {
 		query = query.Where("id = ?", id)
 	}
@@ -273,7 +272,7 @@ type ArchivedLicenseRenewal struct {
 
 func (s *LicenseService) ArchivedLicenseRenewals(ctx context.Context, id uint, offset, limit int) ([]ArchivedLicenseRenewal, error) {
 	var out []ArchivedLicenseRenewal
-	db := global.DB.WithContext(ctx)
+	db := s.rt.db().WithContext(ctx)
 	archived := db.Unscoped().Model(&model.License{}).Select("id").Where("id = ? AND deleted_at IS NOT NULL", id)
 	if err := db.Model(&model.LicenseRenewal{}).Where("license_id IN (?)", archived).
 		Order("created_at DESC, operation_id").Offset(offset).Limit(limit).Find(&out).Error; err != nil {

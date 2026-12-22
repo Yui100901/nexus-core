@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"time"
 
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 
 	"gorm.io/datatypes"
@@ -30,10 +29,18 @@ type ListAuditLogsCommand struct {
 	Offset       int
 }
 
-type AuditService struct{}
+type AuditService struct {
+	rt *Runtime
+}
 
+// Audit 读取当前应用的审计日志。
+func (r *Runtime) Audit() *AuditService {
+	return &AuditService{rt: r}
+}
+
+// Deprecated: use Runtime.Audit to bind a specific application instance.
 func NewAuditService() *AuditService {
-	return &AuditService{}
+	return (*Runtime)(nil).Audit()
 }
 
 func (s *AuditService) ListAuditLogs(ctx context.Context, cmd ListAuditLogsCommand) ([]AuditLogData, error) {
@@ -42,7 +49,7 @@ func (s *AuditService) ListAuditLogs(ctx context.Context, cmd ListAuditLogsComma
 		limit = 50
 	}
 
-	query := global.DB.WithContext(ctx).Model(&model.AuditLog{}).Order("id DESC").Limit(limit)
+	query := s.rt.db().WithContext(ctx).Model(&model.AuditLog{}).Order("id DESC").Limit(limit)
 	if cmd.Offset > 0 {
 		query = query.Offset(cmd.Offset)
 	}
@@ -83,7 +90,8 @@ func auditOperator(ctx context.Context) string {
 
 func recordAuditLog(ctx context.Context, db *gorm.DB, resourceType string, resourceID uint, action string, data interface{}) error {
 	if db == nil {
-		db = global.DB
+		// Audit must use the same handle as the change it records.
+		return ErrInternal("missing audit database")
 	}
 	payload := datatypes.JSON([]byte("{}"))
 	if data != nil {

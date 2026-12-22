@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,18 @@ func (c *AccessController) AccessWebSocket(ctx *gin.Context) {
 		BadRequest(ctx, "WebSocket upgrade without query parameters required")
 		return
 	}
+	// net/http stops tracking an upgraded connection. Serialize admission
+	// with CloseWebSockets so Wait never races a newly accepted handler.
+	c.wsMu.Lock()
+	if c.wsContext.Err() != nil {
+		c.wsMu.Unlock()
+		ctx.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	c.wsHandlers.Add(1)
+	c.wsMu.Unlock()
+	defer c.wsHandlers.Done()
+
 	// Keep Gorilla's same-host Origin check. Never authenticate via the URL.
 	upgrader := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
 	conn, err := upgrader.Upgrade(ctx.Writer, ctx.Request, nil)

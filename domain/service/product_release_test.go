@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -8,6 +9,8 @@ import (
 	"nexus-core/global"
 	"nexus-core/persistence/base"
 	"nexus-core/persistence/model"
+
+	"gorm.io/gorm"
 )
 
 func TestProductReleaseModesAndRescheduling(t *testing.T) {
@@ -150,5 +153,39 @@ func TestProductReleaseRestartAcrossTimeZones(t *testing.T) {
 		if (v.Status == int(entity.VersionStatusAvailable)) != want {
 			t.Fatalf("version %s status = %d", v.VersionCode, v.Status)
 		}
+	}
+}
+
+// The owner must be able to wait for a scan in progress before closing SQLite.
+func TestRunScheduledReleaseWorkerCanBeJoined(t *testing.T) {
+	rt := newManagementRuntime(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	scanning, unblock, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	requireSeatSuccess(t, rt.db().Callback().Query().Before("gorm:query").Register("test:block_release_scan", func(tx *gorm.DB) {
+		close(scanning)
+		<-unblock
+	}))
+	go func() {
+		defer close(done)
+		rt.Products().RunScheduledReleaseWorker(ctx, time.Hour)
+	}()
+	select {
+	case <-scanning:
+	case <-time.After(5 * time.Second):
+		close(unblock)
+		t.Fatal("missing initial scan")
+	}
+	cancel()
+	select {
+	case <-done:
+		t.Error("worker returned while query was still running")
+	default:
+	}
+	close(unblock)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop after cancellation")
 	}
 }

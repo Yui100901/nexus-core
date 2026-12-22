@@ -31,6 +31,14 @@ func setupControlFlowTest(t *testing.T) context.Context {
 		monitor.GlobalMonitor = oldMonitor
 	})
 
+	global.DB = newControlFlowDB(t)
+	monitor.GlobalStat = monitor.NewOnlineStat()
+	monitor.GlobalMonitor = monitor.NewMonitor(monitor.GlobalStat)
+	return context.Background()
+}
+
+func newControlFlowDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "control-flow.db")), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -43,10 +51,7 @@ func setupControlFlowTest(t *testing.T) context.Context {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	base.AutoMigrate(db)
-	global.DB = db
-	monitor.GlobalStat = monitor.NewOnlineStat()
-	monitor.GlobalMonitor = monitor.NewMonitor(monitor.GlobalStat)
-	return context.Background()
+	return db
 }
 
 func TestControlFlowHTTPDispatch(t *testing.T) {
@@ -664,11 +669,15 @@ func (f *fakeMQTTPublisher) Publish(ctx context.Context, topic string, payload [
 func prepareControlFlowTarget(t *testing.T, ctx context.Context) (uint, uint, context.Context) {
 	t.Helper()
 
-	productService := NewProductService()
-	licenseService := NewLicenseService()
-	nodeService := NewNodeService()
-	accessService := NewAccessService(licenseService, nodeService, productService)
-	controlService := NewControlService()
+	return prepareRuntimeTarget(t, ctx, nil)
+}
+
+func prepareRuntimeTarget(t *testing.T, ctx context.Context, rt *Runtime) (uint, uint, context.Context) {
+	t.Helper()
+	productService := rt.Products()
+	licenseService := rt.Licenses()
+	accessService := rt.Access()
+	controlService := rt.Control()
 
 	product, err := productService.CreateProduct(ctx, CreateProductCommand{Name: "control-flow-product-shared"})
 	if err != nil {
@@ -698,7 +707,7 @@ func prepareControlFlowTarget(t *testing.T, ctx context.Context) (uint, uint, co
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	nodeCtx, err := AuthenticateNode(ctx, register.NodeToken)
+	nodeCtx, err := rt.AuthenticateNode(ctx, register.NodeToken)
 	if err != nil {
 		t.Fatalf("node auth: %v", err)
 	}

@@ -3,10 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"nexus-core/global"
-	"nexus-core/monitor"
-	"nexus-core/persistence/licensekey"
-	"nexus-core/persistence/model"
 	"regexp"
 	"strings"
 	"time"
@@ -14,8 +10,9 @@ import (
 	"unicode/utf8"
 
 	"nexus-core/domain/entity"
+	"nexus-core/persistence/licensekey"
+	"nexus-core/persistence/model"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -28,103 +25,17 @@ import (
 // LicenseService 提供许可证相关的业务逻辑服务
 // 包括许可证的创建、更新、查询、激活和验证等功能
 type LicenseService struct {
+	rt *Runtime
 }
 
-// NewLicenseService 创建新的许可证服务实例
+// Licenses 管理许可证及其席位生命周期。
+func (r *Runtime) Licenses() *LicenseService {
+	return &LicenseService{rt: r}
+}
+
+// Deprecated: use Runtime.Licenses to bind a specific application instance.
 func NewLicenseService() *LicenseService {
-	return &LicenseService{}
-}
-
-// CreateLicense 创建单个许可证
-func (s *LicenseService) CreateLicense(ctx context.Context, cmd CreateLicenseCommand) (*IssuedLicenseData, error) {
-	if err := validateCreateLicenseCommand(cmd); err != nil {
-		return nil, err
-	}
-	var product model.Product
-	if err := global.DB.WithContext(ctx).Model(&model.Product{}).Where("id = ?", cmd.ProductID).First(&product).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound("product not found")
-		}
-		return nil, WrapInternal("get product failed", err)
-	}
-	license := &model.License{
-		ProductID:     product.ID,
-		LicenseKey:    strings.ReplaceAll(uuid.New().String(), "-", ""),
-		ValidityHours: cmd.ValidityHours,
-		ActivatedAt:   nil,
-		ExpiredAt:     nil,
-		Status:        int(entity.StatusInactive), //默认未激活
-		MaxNodes:      cmd.MaxNodes,
-		MaxConcurrent: cmd.MaxConcurrent,
-		FeatureMask:   cmd.FeatureMask,
-		Remark:        cmd.Remark,
-	}
-	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := licenseRepo.Create(ctx, tx, license); err != nil {
-			return WrapInternal("create license failed", err)
-		}
-		return auditIssuance(ctx, tx, license, false)
-	}); err != nil {
-		return nil, err
-	}
-	return toIssuedLicenseData(license), nil
-}
-
-func (s *LicenseService) BatchCreateLicenses(ctx context.Context, cmd BatchCreateLicenseCommand) ([]IssuedLicenseData, error) {
-	if err := validateBatchCreateLicenseCommand(cmd); err != nil {
-		return nil, err
-	}
-
-	var product model.Product
-	if err := global.DB.WithContext(ctx).Model(&model.Product{}).Where("id = ?", cmd.ProductID).First(&product).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound("product not found")
-		}
-		return nil, WrapInternal("get product failed", err)
-	}
-
-	licenses := make([]model.License, 0, cmd.Count)
-	for i := 0; i < cmd.Count; i++ {
-		licenses = append(licenses, model.License{
-			ProductID:     product.ID,
-			LicenseKey:    strings.ReplaceAll(uuid.New().String(), "-", ""),
-			ValidityHours: cmd.ValidityHours,
-			Status:        int(entity.StatusInactive),
-			MaxNodes:      cmd.MaxNodes,
-			MaxConcurrent: cmd.MaxConcurrent,
-			FeatureMask:   cmd.FeatureMask,
-			Remark:        cmd.Remark,
-		})
-	}
-
-	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := licenseRepo.BatchCreateLicense(ctx, tx, licenses); err != nil {
-			return WrapInternal("batch create licenses failed", err)
-		}
-		for i := range licenses {
-			if err := auditIssuance(ctx, tx, &licenses[i], true); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-
-	data := make([]IssuedLicenseData, 0, len(licenses))
-	for i := range licenses {
-		data = append(data, *toIssuedLicenseData(&licenses[i]))
-	}
-	return data, nil
-}
-
-// Only persist entitlement fields. The raw key and free-form notes stay out of the audit.
-func auditIssuance(ctx context.Context, tx *gorm.DB, row *model.License, batch bool) error {
-	return recordAuditLog(ctx, tx, "license", row.ID, "create", map[string]any{
-		"product_id": row.ProductID, "batch_create": batch, "validity_hours": row.ValidityHours,
-		"max_nodes": row.MaxNodes, "max_concurrent": row.MaxConcurrent, "status": row.Status,
-		"feature_mask": row.FeatureMask,
-	})
+	return (*Runtime)(nil).Licenses()
 }
 
 // ForceOfflineLicense blocks each bound device until its next successful
@@ -133,7 +44,7 @@ func (s *LicenseService) ForceOfflineLicense(ctx context.Context, licenseID uint
 	if licenseID == 0 {
 		return ErrBadRequest("id is required")
 	}
-	return changeLicenseSeats(ctx, licenseID, licenseSeats(licenseID), func(tx *gorm.DB) error {
+	return s.rt.changeLicenseSeats(ctx, licenseID, licenseSeats(licenseID), func(tx *gorm.DB) error {
 		var license model.License
 		err := tx.Select("id").Take(&license, licenseID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -168,7 +79,7 @@ func (s *LicenseService) ForceOfflineLicense(ctx context.Context, licenseID uint
 
 // RevokeLicense 吊销与审计同事务提交，保留任何已经提交的时长变更。
 func (s *LicenseService) RevokeLicense(ctx context.Context, licenseID uint) error {
-	return changeLicenseSeats(ctx, licenseID, licenseSeats(licenseID), func(tx *gorm.DB) error {
+	return s.rt.changeLicenseSeats(ctx, licenseID, licenseSeats(licenseID), func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).Where("id = ? AND status <> ?", licenseID, entity.StatusRevoked).
 			Updates(map[string]any{
 				"status":            entity.StatusRevoked,
@@ -188,7 +99,7 @@ func (s *LicenseService) RevokeLicense(ctx context.Context, licenseID uint) erro
 			}
 			return nil
 		}
-		if err := invalidateBindingAccess(tx.Where("license_id = ?", licenseID)); err != nil {
+		if err := s.rt.invalidateBindingAccess(tx.Where("license_id = ?", licenseID)); err != nil {
 			return err
 		}
 		return recordAuditLog(ctx, tx, "license", licenseID, "revoke", nil)
@@ -200,7 +111,7 @@ func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseC
 		return nil, ErrBadRequest("id is required")
 	}
 
-	db := global.DB.WithContext(ctx)
+	db := s.rt.db().WithContext(ctx)
 	var license model.License
 	err := db.Where("id = ?", cmd.ID).First(&license).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -222,7 +133,7 @@ func (s *LicenseService) RestoreLicense(ctx context.Context, cmd RestoreLicenseC
 		}
 	}
 
-	unlock, err := lockLicense(ctx, cmd.ID)
+	unlock, err := s.rt.locks().LockLicense(ctx, cmd.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -303,13 +214,13 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 	if cmd.MaxConcurrent != nil {
 		limit = *cmd.MaxConcurrent
 	}
-	unlock, err := lockLicense(ctx, cmd.ID)
+	unlock, err := s.rt.locks().LockLicense(ctx, cmd.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	shared := global.DatabaseSeatsEnabled()
-	err = global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	shared := s.rt.databaseSeatsEnabled()
+	err = s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.License{}).Where("id = ?", cmd.ID).Updates(updates)
 		if result.Error != nil {
 			return WrapInternal("update license failed", result.Error)
@@ -333,14 +244,14 @@ func (s *LicenseService) UpdateLicense(ctx context.Context, cmd UpdateLicenseCom
 		return recordAuditLog(ctx, tx, "license", cmd.ID, "update", audit)
 	})
 	if err == nil && !shared && limit > 0 {
-		monitor.GlobalMonitor.EnforceLicenseLimit(cmd.ID, limit)
+		s.rt.monitor().EnforceLicenseLimit(cmd.ID, limit)
 	}
 	return err
 }
 
 // RemoveBindings 移除许可证的所有绑定关系
 func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
-	return changeLicenseSeats(ctx, id, licenseSeats(id), func(tx *gorm.DB) error {
+	return s.rt.changeLicenseSeats(ctx, id, licenseSeats(id), func(tx *gorm.DB) error {
 		var license model.License
 		err := tx.Where("id = ?", id).First(&license).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -366,7 +277,7 @@ func (s *LicenseService) RemoveBindings(ctx context.Context, id uint) error {
 
 // DeleteLicense 删除许可证
 func (s *LicenseService) DeleteLicense(ctx context.Context, id uint) error {
-	return changeLicenseSeats(ctx, id, licenseSeats(id), func(tx *gorm.DB) error {
+	return s.rt.changeLicenseSeats(ctx, id, licenseSeats(id), func(tx *gorm.DB) error {
 		var before model.License
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "product_id", "status", "expired_at", "current_node_count").First(&before, id).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -387,7 +298,7 @@ func (s *LicenseService) DeleteLicense(ctx context.Context, id uint) error {
 
 // GetLicenseDataByID 根据ID获取许可证
 func (s *LicenseService) GetLicenseDataByID(ctx context.Context, id uint) (*LicenseData, error) {
-	license, err := GetLicenseEntityByID(ctx, global.DB.WithContext(ctx), id)
+	license, err := GetLicenseEntityByID(ctx, s.rt.db().WithContext(ctx), id)
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +310,7 @@ func (s *LicenseService) GetLicenseDataByID(ctx context.Context, id uint) (*Lice
 
 // GetLicenseDataByKey 根据许可证密钥获取许可证
 func (s *LicenseService) GetLicenseDataByKey(ctx context.Context, key string) (*LicenseData, error) {
-	license, err := GetLicenseEntityByKey(ctx, global.DB.WithContext(ctx), key)
+	license, err := GetLicenseEntityByKey(ctx, s.rt.db().WithContext(ctx), key)
 	if err != nil {
 		return nil, err
 	}
@@ -410,12 +321,12 @@ func (s *LicenseService) GetLicenseDataByKey(ctx context.Context, key string) (*
 }
 
 func (s *LicenseService) ListLicenses(ctx context.Context, cmd ListLicensesCommand) ([]LicenseData, error) {
-	return listLicensesAt(ctx, cmd, time.Now())
+	return s.listLicensesAt(ctx, cmd, time.Now())
 }
 
 // 过滤与响应复用同一时间快照，避免在遍历结果时跨越到期点。
-func listLicensesAt(ctx context.Context, cmd ListLicensesCommand, now time.Time) ([]LicenseData, error) {
-	query := global.DB.WithContext(ctx).Model(&model.License{}).Order("id DESC")
+func (s *LicenseService) listLicensesAt(ctx context.Context, cmd ListLicensesCommand, now time.Time) ([]LicenseData, error) {
+	query := s.rt.db().WithContext(ctx).Model(&model.License{}).Order("id DESC")
 	if cmd.ProductID != nil {
 		query = query.Where("product_id = ?", *cmd.ProductID)
 	}
@@ -510,53 +421,10 @@ func validateFeatureMask(mask string) error {
 	return nil
 }
 
-func validateCreateLicenseCommand(cmd CreateLicenseCommand) error {
-	if cmd.ProductID == 0 {
-		return ErrBadRequest("product_id is required")
-	}
-	if cmd.ValidityHours <= 0 {
-		return ErrBadRequest("validity_hours must be greater than 0")
-	}
-	if cmd.MaxNodes < 0 {
-		return ErrBadRequest("max_nodes must be greater than or equal to 0")
-	}
-	if cmd.MaxConcurrent < 0 {
-		return ErrBadRequest("max_concurrent must be greater than or equal to 0")
-	}
-	return validateFeatureMask(cmd.FeatureMask)
-}
-
-func validateBatchCreateLicenseCommand(cmd BatchCreateLicenseCommand) error {
-	if err := validateCreateLicenseCommand(CreateLicenseCommand{
-		ProductID:     cmd.ProductID,
-		ValidityHours: cmd.ValidityHours,
-		MaxNodes:      cmd.MaxNodes,
-		MaxConcurrent: cmd.MaxConcurrent,
-		FeatureMask:   cmd.FeatureMask,
-		Remark:        cmd.Remark,
-	}); err != nil {
-		return err
-	}
-	if cmd.Count <= 0 {
-		return ErrBadRequest("count must be greater than 0")
-	}
-	if cmd.Count > 1000 {
-		return ErrBadRequest("count must be less than or equal to 1000")
-	}
-	return nil
-}
-
 var licenseSuffixPattern = regexp.MustCompile("^[a-zA-Z0-9]{1,4}$")
 
 func licenseKeyHint(key string) string {
 	return licensekey.Hint(key)
-}
-
-func toIssuedLicenseData(license *model.License) *IssuedLicenseData {
-	return &IssuedLicenseData{
-		LicenseData: *toLicenseData(ToEntityLicense(license)),
-		LicenseKey:  license.LicenseKey,
-	}
 }
 
 func toLicenseData(license *entity.License) *LicenseData {

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"nexus-core/domain/entity"
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 
 	"gorm.io/gorm"
@@ -115,7 +114,7 @@ func validateLicenseControlServiceScope(db *gorm.DB, licenseID uint, serviceDef 
 }
 
 func (s *LicenseService) GetServiceScope(ctx context.Context, id uint) (*LicenseServiceScopeData, error) {
-	return describeServiceScope(global.DB.WithContext(ctx), id)
+	return describeServiceScope(s.rt.db().WithContext(ctx), id)
 }
 
 func describeServiceScope(db *gorm.DB, id uint) (*LicenseServiceScopeData, error) {
@@ -166,7 +165,7 @@ func (s *LicenseService) ReplaceServiceScope(ctx context.Context, id uint, selec
 		return nil, err
 	}
 	var result *LicenseServiceScopeData
-	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Serialize replacements on the parent row, including currently empty scopes.
 		var license model.License
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&license, id).Error

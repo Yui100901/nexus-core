@@ -49,7 +49,7 @@ func TestLicenseFilterStatusBeforePaging(t *testing.T) {
 	check := func(at time.Time, status entity.LicenseStatus, offset, limit int, want ...uint) {
 		t.Helper()
 		target, search := int(status), suffix
-		got, err := listLicensesAt(f.ctx, ListLicensesCommand{
+		got, err := f.licenseService.listLicensesAt(f.ctx, ListLicensesCommand{
 			ProductID: &product, LicenseKeySuffix: &search, Status: &target, Offset: offset, Limit: limit,
 		}, at)
 		if err != nil {

@@ -11,8 +11,27 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"nexus-core/global"
+	"gorm.io/gorm"
 )
+
+// The legacy API allows the default database to be assigned after routes
+// are built. Mounted applications bind a fixed database instead.
+type databaseSource func() *gorm.DB
+
+type operations struct {
+	gate     *accessGate
+	database databaseSource
+}
+
+func (o operations) pool() *sql.DB {
+	if db := o.database(); db != nil {
+		pool, err := db.DB()
+		if err == nil {
+			return pool
+		}
+	}
+	return nil
+}
 
 // A probe must not race changes to business data or depend on issued licenses.
 // Even an empty installation has all of these tables. The no-op write acquires
@@ -44,15 +63,12 @@ func checkReady(ctx context.Context, db *sql.DB) error {
 // @Success 200 {object} api.CommonResponse
 // @Failure 503 {object} api.CommonResponse
 // @Router /readyz [get]
-func ready(c *gin.Context) {
+func (o operations) ready(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 	defer cancel()
-	if global.DB != nil {
-		db, err := global.DB.DB()
-		if err == nil && checkReady(ctx, db) == nil && ctx.Err() == nil {
-			Success(c, gin.H{"status": "ready"})
-			return
-		}
+	if pool := o.pool(); pool != nil && checkReady(ctx, pool) == nil && ctx.Err() == nil {
+		Success(c, gin.H{"status": "ready"})
+		return
 	}
 	JSON(c, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "not ready", nil)
 }
@@ -79,7 +95,8 @@ func (m *gateMetrics) record(code int) {
 // @Produce plain
 // @Success 200 {string} string
 // @Router /metrics [get]
-func (g *accessGate) metrics(c *gin.Context) {
+func (o operations) metrics(c *gin.Context) {
+	g := o.gate
 	var buf strings.Builder
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -99,17 +116,15 @@ nexus_go_heap_bytes %d
 # TYPE nexus_go_goroutines gauge
 nexus_go_goroutines %d
 `, g.stats.ok.Load(), g.stats.denied.Load(), g.stats.failed.Load(), g.stats.rejected.Load(), len(g.active), len(g.waiting), cap(g.waiting), m.HeapAlloc, runtime.NumGoroutine())
-	if global.DB != nil {
-		if db, err := global.DB.DB(); err == nil {
-			s := db.Stats()
-			fmt.Fprintf(&buf, `# TYPE nexus_db_in_use gauge
+	if pool := o.pool(); pool != nil {
+		s := pool.Stats()
+		fmt.Fprintf(&buf, `# TYPE nexus_db_in_use gauge
 nexus_db_in_use %d
 # TYPE nexus_db_wait_total counter
 nexus_db_wait_total %d
 # TYPE nexus_db_wait_seconds_total counter
 nexus_db_wait_seconds_total %.9f
 `, s.InUse, s.WaitCount, s.WaitDuration.Seconds())
-		}
 	}
 	c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(buf.String()))
 }

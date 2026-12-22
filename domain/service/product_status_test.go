@@ -26,7 +26,7 @@ func TestProductSuspensionScopesSeatsAndRemoteControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	control := func() error {
-		return nodeFromContext(nodeCtx).authorize(nodeCtx, first.NodeID, &model.ControlService{ProductID: &f.product.ID, Identifier: "check"})
+		return NewControlService().authorizeNode(nodeCtx, nodeFromContext(nodeCtx), first.NodeID, &model.ControlService{ProductID: &f.product.ID, Identifier: "check"})
 	}
 	second, err := f.productService.CreateProduct(f.ctx, CreateProductCommand{Name: "other-product"})
 	if err != nil {

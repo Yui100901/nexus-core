@@ -46,8 +46,8 @@ func TestSecureProofRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := k.Profile(7, randomID())
-	defer keyCache.Delete(profile)
-	if err := saveKeys(profile.AppKey, k); err != nil {
+	defer legacyAccess.keyCache.Delete(profile)
+	if err := saveKeys(dir, profile.AppKey, k); err != nil {
 		t.Fatal(err)
 	}
 	app := model.AccessApplication{ProductID: 7, AppKey: profile.AppKey, SigningKey: profile.SigningKey, EncryptionKey: profile.EncryptionKey}
@@ -70,8 +70,8 @@ func TestSecureProofRestart(t *testing.T) {
 	if err := global.DB.Create(&[]model.AccessNonce{{ID: "expired", Expires: now - 1}, {ID: "live", Expires: now + 60}}).Error; err != nil {
 		t.Fatal(err)
 	}
-	old := cleanupCounter.Swap(0)
-	defer cleanupCounter.Store(old)
+	old := legacyAccess.cleanupCounter.Swap(0)
+	defer legacyAccess.cleanupCounter.Store(old)
 	if err := AcceptProof(ctx, 7, "device"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestSecureProofRestart(t *testing.T) {
 	}
 	closeNext := open()
 	defer closeNext()
-	keyCache.Delete(profile)
+	legacyAccess.keyCache.Delete(profile)
 	ctx, _, err = OpenSecure(t.Context(), profile.AppKey, raw)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestSecureProofRestart(t *testing.T) {
 	if err := global.DB.Model(&model.AccessNonce{}).Order("id").Pluck("id", &ids).Error; err != nil || len(ids) != 2 || ids[1] != "live" {
 		t.Fatal("wrong cleanup window", err)
 	}
-	keyCache.Delete(profile)
+	legacyAccess.keyCache.Delete(profile)
 	if err := os.Remove(filepath.Join(dir, profile.AppKey+".key")); err != nil {
 		t.Fatal(err)
 	}

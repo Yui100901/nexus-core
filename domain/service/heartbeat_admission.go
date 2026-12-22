@@ -154,3 +154,36 @@ func readSignedHeartbeat(ctx context.Context, tx *gorm.DB, productID uint, code,
 	row.Policy.SessionLicenseID = row.Binding.LicenseID
 	return row.Policy.lookup(), &heartbeatGrant{row.License, row.Node, row.Binding}, nil
 }
+
+// A heartbeat is telemetry, not a change to node management metadata.
+// Leave the updated_at index and updated_by untouched.
+func updateHeartbeatNode(tx *gorm.DB, nodeID uint, deviceCode string, now time.Time, claimedTx bool) error {
+	var result *gorm.DB
+	if claimedTx {
+		result = tx.Exec(`UPDATE node SET last_seen_at = ?, online_at = COALESCE(online_at, ?)
+        WHERE id = ? AND device_code = ? AND status = ? AND deleted_at IS NULL`, now, now, nodeID, deviceCode, entity.NodeStatusNormal)
+	} else {
+		result = tx.Model(&model.Node{}).
+			Where("id = ? AND device_code = ? AND status = ?", nodeID, deviceCode, entity.NodeStatusNormal).
+			UpdateColumns(map[string]any{
+				"last_seen_at": now,
+				"online_at":    gorm.Expr("COALESCE(online_at, ?)", now),
+			})
+	}
+	if result.Error != nil {
+		return WrapInternal("update node heartbeat failed", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		// MySQL may report zero changes for two writes in one timestamp tick.
+		var matched int64
+		if err := tx.Model(&model.Node{}).
+			Where("id = ? AND device_code = ? AND status = ? AND last_seen_at >= ?", nodeID, deviceCode, entity.NodeStatusNormal, now.Truncate(time.Second)).
+			Count(&matched).Error; err != nil {
+			return WrapInternal("verify node heartbeat failed", err)
+		}
+		if matched == 0 {
+			return accessDenied(ErrorKindConflict, "node_inactive", "node is no longer active")
+		}
+	}
+	return nil
+}

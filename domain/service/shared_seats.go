@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"nexus-core/domain/entity"
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 
 	"gorm.io/gorm"
@@ -34,7 +33,7 @@ func seatTime(db *gorm.DB) (time.Time, error) {
 	return time.UnixMicro(micros), nil
 }
 
-func commitSharedHeartbeat(db *gorm.DB, license *entity.License, binding *model.NodeLicenseBinding, token string, apply func(*gorm.DB) error) error {
+func (r *Runtime) commitSharedHeartbeat(db *gorm.DB, license *entity.License, binding *model.NodeLicenseBinding, token string, apply func(*gorm.DB) error) error {
 	// The count must see the previous holder's commit even when we waited
 	// for the license lock. A repeatable snapshot taken before that wait
 	// could miss the lease on PostgreSQL.
@@ -77,7 +76,7 @@ func commitSharedHeartbeat(db *gorm.DB, license *entity.License, binding *model.
 			return err
 		}
 		live := ToEntityLicense(&row)
-		if err := requireHeartbeatLicense(live, now); err != nil {
+		if err := r.requireHeartbeatLicense(live, now); err != nil {
 			return err
 		}
 		if live.MaxConcurrent > 0 {
@@ -178,8 +177,8 @@ func enforceSharedSeatLimit(tx *gorm.DB, licenseID uint, limit int) error {
 
 // Build all counters from one joined snapshot. An expired lease never needs a
 // cleaner: the index excludes it and its binding row is reused on the next beat.
-func databaseOnlineNodes(ctx context.Context) ([]OnlineNodeData, error) {
-	db := global.DB.WithContext(ctx)
+func (s *MonitorService) databaseOnlineNodes(ctx context.Context) ([]OnlineNodeData, error) {
+	db := s.rt.db().WithContext(ctx)
 	now, err := seatTime(db)
 	if err != nil {
 		return nil, err

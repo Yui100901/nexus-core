@@ -202,3 +202,42 @@ func TestAttestationDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyRetainsPathAndReloadsCA(t *testing.T) {
+	t.Setenv("NEXUS_DEVICE_CA_FILE", "")
+	empty := PolicyFromEnv()
+	ca, signer := anchorFixture(t)
+	policy := PolicyFromEnv()
+	path := os.Getenv("NEXUS_DEVICE_CA_FILE")
+	device := key(t)
+	public := encodePublic(t, device.Public())
+	before := issue(t, leaf(), ca, device.Public(), signer)
+
+	nextCA, nextSigner := anchorFixture(t)
+	after := issue(t, leaf(), nextCA, device.Public(), nextSigner)
+	verify := func(cert string, want bool) {
+		t.Helper()
+		until, err := policy.VerifyWithDeadline(cert, public, 12, "desktop-α")
+		if (err == nil) != want || want && until.IsZero() {
+			t.Fatalf("verification success = %v, want %v", err == nil, want)
+		}
+	}
+	if empty.ValidateConfig() == nil {
+		t.Fatal("an explicitly empty path inherited a later CA")
+	}
+	verify(before, true)
+	verify(after, false)
+	data, err := os.ReadFile(os.Getenv("NEXUS_DEVICE_CA_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	verify(before, false)
+	verify(after, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	verify(after, false)
+}

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"nexus-core/domain/entity"
-	"nexus-core/global"
 	"nexus-core/monitor"
 	"nexus-core/persistence/licensekey"
 	"nexus-core/persistence/model"
@@ -138,18 +137,18 @@ func refreshAccessSession(tx *gorm.DB, binding *model.NodeLicenseBinding, token 
 
 // Invalidate in the management transaction. In shared mode even a legacy
 // key-only binding with no session or previous beat may have a pending write.
-func invalidateBindingAccess(query *gorm.DB) error {
-	return clearBindingSession(query, true)
+func (r *Runtime) invalidateBindingAccess(query *gorm.DB) error {
+	return r.clearBindingSession(query, true)
 }
 
 // Expiry ends a session and its seat. Unlike an explicit revocation, it does
 // not invalidate the device identity or require a new administrator grant.
-func clearBindingSession(query *gorm.DB, revokeDevice bool) error {
+func (r *Runtime) clearBindingSession(query *gorm.DB, revokeDevice bool) error {
 	fields := map[string]any{"session_token_hash": "", "session_expires_ns": 0, "recovery_hash": "", "recovery_until": 0}
 	if revokeDevice {
 		fields["device_serial"] = ""
 	}
-	if global.DatabaseSeatsEnabled() {
+	if r.databaseSeatsEnabled() {
 		query = query.Where("status = ? OR session_expires_ns > 0", entity.BindingStatusBound)
 		fields["seat_until_ns"] = 0
 		fields["seat_epoch"] = gorm.Expr("seat_epoch + 1")
@@ -168,7 +167,7 @@ func (s *AccessService) RevokeSession(ctx context.Context, nodeID, licenseID uin
 	}
 	revoked := false
 	match := func(k *monitor.OnlineNodeKey) bool { return revoked && k.NodeID == nodeID && k.LicenseID == licenseID }
-	return changeLicenseSeats(ctx, licenseID, match, func(tx *gorm.DB) error {
+	return s.rt.changeLicenseSeats(ctx, licenseID, match, func(tx *gorm.DB) error {
 		var binding model.NodeLicenseBinding
 		err := tx.Where("node_id = ? AND license_id = ? AND status = ?", nodeID, licenseID, entity.BindingStatusBound).Take(&binding).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -180,7 +179,7 @@ func (s *AccessService) RevokeSession(ctx context.Context, nodeID, licenseID uin
 		if binding.SessionExpiresNS == 0 {
 			return nil
 		}
-		if err := invalidateBindingAccess(tx.Where("id = ?", binding.ID)); err != nil {
+		if err := s.rt.invalidateBindingAccess(tx.Where("id = ?", binding.ID)); err != nil {
 			return err
 		}
 		revoked = true
