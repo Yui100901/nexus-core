@@ -26,14 +26,10 @@ func TestLicenseMutationScope(t *testing.T) {
 	requireSeatSuccess(t, err)
 	// Hold exactly the lock taken by renewal before it opens a transaction.
 	// A blocked heartbeat must not retain our fixture's only SQL connection.
-	unlock, err := lockLicense(f.ctx, f.license.ID)
+	unlock, err := f.licenseService.rt.locks().LockLicense(f.ctx, f.license.ID)
 	requireSeatSuccess(t, err)
 	release := sync.OnceFunc(unlock)
 	defer release()
-	if seatLifecycle.TryLock() {
-		seatLifecycle.Unlock()
-		t.Fatal("a cross-license cleanup could run under a license mutation")
-	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
 	read := make(chan struct{})

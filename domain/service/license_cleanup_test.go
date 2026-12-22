@@ -177,7 +177,7 @@ func TestLicenseCleanupReissueDoesNotReuseDeviceOrCommands(t *testing.T) {
 	if nodeFromContext(current).bindingID == command.BindingID {
 		t.Fatal("new key reused the old binding")
 	}
-	assertAppErrorKind(t, authorizeControlResponse(current, command), ErrorKindForbidden)
+	assertAppErrorKind(t, NewControlService().authorizeControlResponse(current, command), ErrorKindForbidden)
 }
 
 func TestLicenseCleanupBoundedBatch(t *testing.T) {

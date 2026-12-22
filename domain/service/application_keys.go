@@ -11,10 +11,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"nexus-core/deviceidentity"
 	"nexus-core/domain/entity"
-	"nexus-core/global"
 	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 	"nexus-core/secureaccess"
@@ -40,8 +41,13 @@ func application(db *gorm.DB, product uint) (model.AccessApplication, error) {
 	return app, nil
 }
 
+// Deprecated: use AccessService.ProductAccessPolicy.
 func ProductAccessPolicy(ctx context.Context, product uint) (AccessPolicy, error) {
-	db := global.DB.WithContext(ctx)
+	return (&AccessService{}).ProductAccessPolicy(ctx, product)
+}
+
+func (s *AccessService) ProductAccessPolicy(ctx context.Context, product uint) (AccessPolicy, error) {
+	db := s.rt.db().WithContext(ctx)
 	var row model.Product
 	if err := db.Select("id").Take(&row, product).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -72,8 +78,7 @@ func randomID() string {
 
 // A file is immutable and addressed by a fresh random AppKey. Write and sync
 // before committing the matching public profile. Keep old keys for DB restores.
-func saveKeys(id string, keys secureaccess.Keys) error {
-	dir := keyDir()
+func saveKeys(dir, id string, keys secureaccess.Keys) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -111,7 +116,34 @@ func saveKeys(id string, keys secureaccess.Keys) error {
 	return nil
 }
 
-var keyCache sync.Map // trusted public profile -> immutable in-process private keys
+// Keep private keys and nonce maintenance local to the owning runtime.
+// A new instance must check its own key files even with the same public profile.
+type accessState struct {
+	policy         deviceidentity.Policy
+	dir            string
+	keyCache       sync.Map // secureaccess.Profile -> secureaccess.Keys
+	cleanupCounter atomic.Uint64
+}
+
+func newAccessState() accessState {
+	return accessState{dir: keyDir(), policy: deviceidentity.PolicyFromEnv()}
+}
+
+var legacyAccess accessState
+
+func (s *AccessService) state() *accessState {
+	if s.rt == nil {
+		return &legacyAccess
+	}
+	return &s.rt.accessState
+}
+
+func (a *accessState) directory() string {
+	if a.dir == "" {
+		return keyDir()
+	}
+	return a.dir
+}
 
 // ValidateApplicationKeys checks the actual files, ignoring any earlier
 // cache entries. Never try to disable authentication or regenerate lost keys.
@@ -121,25 +153,25 @@ func ValidateApplicationKeys(db *gorm.DB) error {
 		return errors.New("cannot read production application profiles")
 	}
 	for _, app := range applications {
-		if _, err := readKeys(applicationProfile(app)); err != nil {
+		if _, err := readKeys(keyDir(), applicationProfile(app)); err != nil {
 			return errors.New("missing or mismatched production application keys")
 		}
 	}
 	return nil
 }
 
-func loadKeys(p secureaccess.Profile) (secureaccess.Keys, error) {
-	if v, ok := keyCache.Load(p); ok {
+func (a *accessState) loadKeys(p secureaccess.Profile) (secureaccess.Keys, error) {
+	if v, ok := a.keyCache.Load(p); ok {
 		return v.(secureaccess.Keys), nil
 	}
-	keys, err := readKeys(p)
+	keys, err := readKeys(a.directory(), p)
 	if err == nil {
-		keyCache.Store(p, keys)
+		a.keyCache.Store(p, keys)
 	}
 	return keys, err
 }
 
-func readKeys(p secureaccess.Profile) (secureaccess.Keys, error) {
+func readKeys(dir string, p secureaccess.Profile) (secureaccess.Keys, error) {
 	var keys secureaccess.Keys
 	if len(p.AppKey) != 32 {
 		return keys, secureaccess.ErrInvalid
@@ -147,7 +179,7 @@ func readKeys(p secureaccess.Profile) (secureaccess.Keys, error) {
 	if _, err := hex.DecodeString(p.AppKey); err != nil {
 		return keys, secureaccess.ErrInvalid
 	}
-	path := filepath.Join(keyDir(), p.AppKey+".key")
+	path := filepath.Join(dir, p.AppKey+".key")
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
 		return keys, secureaccess.ErrInvalid
@@ -172,7 +204,12 @@ func readKeys(p secureaccess.Profile) (secureaccess.Keys, error) {
 	return keys, nil
 }
 
+// Deprecated: use AccessService.ConfigureAccess.
 func ConfigureAccess(ctx context.Context, id uint, action string) (AccessPolicy, error) {
+	return (&AccessService{}).ConfigureAccess(ctx, id, action)
+}
+
+func (s *AccessService) ConfigureAccess(ctx context.Context, id uint, action string) (AccessPolicy, error) {
 	if id == 0 || (action != "enable" && action != "rotate") {
 		return AccessPolicy{}, ErrBadRequest("expected enable or rotate")
 	}
@@ -182,7 +219,7 @@ func ConfigureAccess(ctx context.Context, id uint, action string) (AccessPolicy,
 	}
 	profile := keys.Profile(id, randomID())
 	var prior secureaccess.Profile
-	err = releaseAfterCommit(ctx, func(k *monitor.OnlineNodeKey) bool { return k.ProductID == id }, func(tx *gorm.DB) error {
+	err = s.rt.releaseAfterCommit(ctx, func(k *monitor.OnlineNodeKey) bool { return k.ProductID == id }, func(tx *gorm.DB) error {
 		var product model.Product
 		if err := tx.Select("id").Take(&product, id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -211,7 +248,7 @@ func ConfigureAccess(ctx context.Context, id uint, action string) (AccessPolicy,
 		if err != nil {
 			return WrapInternal("save application profile", err)
 		}
-		if err := saveKeys(profile.AppKey, keys); err != nil {
+		if err := saveKeys(s.state().directory(), profile.AppKey, keys); err != nil {
 			return WrapInternal("save application keys", err)
 		}
 		// Changing trust roots invalidates all previously issued credentials.
@@ -225,7 +262,7 @@ func ConfigureAccess(ctx context.Context, id uint, action string) (AccessPolicy,
 	if err != nil {
 		return AccessPolicy{}, err
 	}
-	keyCache.Delete(prior)
+	s.state().keyCache.Delete(prior)
 	return AccessPolicy{true, &profile}, nil
 }
 
@@ -234,13 +271,18 @@ type DeviceGrant struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// Deprecated: use AccessService.NewDeviceGrant.
 func NewDeviceGrant(ctx context.Context, licenseID uint, code string) (DeviceGrant, error) {
+	return (&AccessService{}).NewDeviceGrant(ctx, licenseID, code)
+}
+
+func (s *AccessService) NewDeviceGrant(ctx context.Context, licenseID uint, code string) (DeviceGrant, error) {
 	if licenseID == 0 || code == "" {
 		return DeviceGrant{}, ErrBadRequest("license and device required")
 	}
 	var nodeID uint
 	var grant DeviceGrant
-	err := changeLicenseSeats(ctx, licenseID, func(k *monitor.OnlineNodeKey) bool { return k.NodeID == nodeID && k.LicenseID == licenseID }, func(tx *gorm.DB) error {
+	err := s.rt.changeLicenseSeats(ctx, licenseID, func(k *monitor.OnlineNodeKey) bool { return k.NodeID == nodeID && k.LicenseID == licenseID }, func(tx *gorm.DB) error {
 		var b model.NodeLicenseBinding
 		err := tx.Joins("JOIN node n ON n.id=node_license_binding.node_id AND n.deleted_at IS NULL").
 			Where("node_license_binding.license_id=? AND n.device_code=? AND node_license_binding.status=?", licenseID, code, entity.BindingStatusBound).Take(&b).Error

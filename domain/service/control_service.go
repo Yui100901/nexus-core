@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 
 	"gorm.io/datatypes"
@@ -19,6 +18,12 @@ const (
 )
 
 type ControlService struct {
+	rt *Runtime
+}
+
+// Control binds commands, receipts and transports to the same runtime.
+func (r *Runtime) Control() *ControlService {
+	return &ControlService{rt: r}
 }
 
 func NewControlService() *ControlService {
@@ -26,7 +31,7 @@ func NewControlService() *ControlService {
 }
 
 func (s *ControlService) CreateControlService(ctx context.Context, cmd CreateControlServiceCommand) (*ControlServiceData, error) {
-	if err := validateCreateControlServiceCommand(ctx, cmd); err != nil {
+	if err := s.validateCreateControlServiceCommand(ctx, cmd); err != nil {
 		return nil, err
 	}
 
@@ -41,7 +46,7 @@ func (s *ControlService) CreateControlService(ctx context.Context, cmd CreateCon
 		Status:       ControlServiceStatusEnabled,
 	}
 
-	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(control).Error; err != nil {
 			if isUniqueConstraintError(err) {
 				return ErrConflict("control service identifier already exists")
@@ -57,7 +62,7 @@ func (s *ControlService) CreateControlService(ctx context.Context, cmd CreateCon
 
 func (s *ControlService) GetControlServiceByID(ctx context.Context, id uint) (*ControlServiceData, error) {
 	var control model.ControlService
-	err := global.DB.WithContext(ctx).Where("id = ?", id).First(&control).Error
+	err := s.rt.db().WithContext(ctx).Where("id = ?", id).First(&control).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNotFound("control service not found")
 	}
@@ -73,7 +78,7 @@ func (s *ControlService) ListControlServices(ctx context.Context, productID *uin
 
 func (s *ControlService) ListControlServicesPage(ctx context.Context, cmd ListControlServicesCommand) ([]ControlServiceData, error) {
 	var controls []model.ControlService
-	query := global.DB.WithContext(ctx).Order("id DESC")
+	query := s.rt.db().WithContext(ctx).Order("id DESC")
 	if cmd.ProductID != nil {
 		query = query.Where("product_id = ? OR product_id IS NULL", *cmd.ProductID)
 	}
@@ -101,7 +106,7 @@ func (s *ControlService) UpdateControlService(ctx context.Context, cmd UpdateCon
 
 	updates := map[string]interface{}{}
 	if cmd.ProductID != nil {
-		product, err := productRepo.GetByID(ctx, global.DB.WithContext(ctx), *cmd.ProductID)
+		product, err := productRepo.GetByID(ctx, s.rt.db().WithContext(ctx), *cmd.ProductID)
 		if err != nil {
 			return nil, WrapInternal("get product failed", err)
 		}
@@ -165,7 +170,7 @@ func auditControlService(ctx context.Context, tx *gorm.DB, row *model.ControlSer
 
 func (s *ControlService) changeControlService(ctx context.Context, id uint, action string, updates map[string]any) (*ControlServiceData, error) {
 	var row model.ControlService
-	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.ControlService{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return WrapInternal("update control service failed", err)
 		}
@@ -188,7 +193,7 @@ func (s *ControlService) DeleteControlService(ctx context.Context, id uint) erro
 		return ErrBadRequest("id is required")
 	}
 
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var serviceDef model.ControlService
 		err := tx.Where("id = ?", id).First(&serviceDef).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -229,7 +234,7 @@ func (s *ControlService) DeleteControlService(ctx context.Context, id uint) erro
 	})
 }
 
-func validateCreateControlServiceCommand(ctx context.Context, cmd CreateControlServiceCommand) error {
+func (s *ControlService) validateCreateControlServiceCommand(ctx context.Context, cmd CreateControlServiceCommand) error {
 	if strings.TrimSpace(cmd.Identifier) == "" {
 		return ErrBadRequest("identifier is required")
 	}
@@ -246,7 +251,7 @@ func validateCreateControlServiceCommand(ctx context.Context, cmd CreateControlS
 		return err
 	}
 	if cmd.ProductID != nil {
-		product, err := productRepo.GetByID(ctx, global.DB.WithContext(ctx), *cmd.ProductID)
+		product, err := productRepo.GetByID(ctx, s.rt.db().WithContext(ctx), *cmd.ProductID)
 		if err != nil {
 			return WrapInternal("get product failed", err)
 		}

@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"time"
 
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 
 	"gorm.io/datatypes"
@@ -33,9 +32,9 @@ func recordCommandEvent(ctx context.Context, tx *gorm.DB, command *model.Control
 
 // Persist intent before any external I/O. Sent means "dispatch started", not
 // proof of device execution. An early MQTT receipt must already see this state.
-func beginControlDispatch(ctx context.Context, command *model.ControlCommand, capability *model.NodeServiceCapability, retry bool) error {
+func (s *ControlService) beginControlDispatch(ctx context.Context, command *model.ControlCommand, capability *model.NodeServiceCapability, retry bool) error {
 	now := time.Now()
-	if err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Resolve authorization inside the write transaction. An unbind
 		// between selection and dispatch must not leave a new orphan. A
 		// re-enrollment may even reuse the same binding and capability IDs.
@@ -43,7 +42,7 @@ func beginControlDispatch(ctx context.Context, command *model.ControlCommand, ca
 		if err != nil {
 			return err
 		}
-		if err := validateControlBindingIn(ctx, tx, command.NodeID, command.BindingID, "", serviceDef); err != nil {
+		if err := s.validateControlBindingIn(ctx, tx, command.NodeID, command.BindingID, "", serviceDef); err != nil {
 			return err
 		}
 		var current model.NodeServiceCapability
@@ -111,15 +110,15 @@ func sameJSON(a, b []byte) bool {
 	return left.Decode(&x) == nil && right.Decode(&y) == nil && reflect.DeepEqual(x, y)
 }
 
-func saveControlResult(ctx context.Context, command *model.ControlCommand, action, event string, status int, message *string, data []byte, completedAt *time.Time) error {
+func (s *ControlService) saveControlResult(ctx context.Context, command *model.ControlCommand, action, event string, status int, message *string, data []byte, completedAt *time.Time) error {
 	var saved model.ControlCommand
-	err := global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if action == "receipt" {
 			serviceDef, err := enabledControlService(tx, command.ServiceIdentifier)
 			if err != nil {
 				return err
 			}
-			if err := validateControlBindingIn(ctx, tx, command.NodeID, command.BindingID, nodeFromContext(ctx).digest, serviceDef); err != nil {
+			if err := s.validateControlBindingIn(ctx, tx, command.NodeID, command.BindingID, nodeFromContext(ctx).digest, serviceDef); err != nil {
 				return err
 			}
 		}

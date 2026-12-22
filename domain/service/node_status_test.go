@@ -55,7 +55,7 @@ func TestNodeStatusTransitions(t *testing.T) {
 	assertAppErrorKind(t, ns.RestoreOnlineNode(f.ctx, cmd), ErrorKindConflict)
 	assertAppErrorKind(t, ns.BanNode(f.ctx, cmd), ErrorKindConflict)
 	for _, action := range []string{"register_restore_online", "auto_bind_restore_online"} {
-		assertAppErrorKind(t, restoreNodeOnline(f.ctx, f.db, cmd.NodeID, nil, action), ErrorKindConflict)
+		assertAppErrorKind(t, ns.rt.restoreNodeOnline(f.ctx, f.db, cmd.NodeID, nil, action), ErrorKindConflict)
 	}
 	after := node()
 	if after.Status != entity.NodeStatusBanned || after.BannedAt == nil || !after.BannedAt.Equal(*banned.BannedAt) || after.BanReason == nil || *after.BanReason != "policy" || !after.UpdatedAt.Equal(banned.UpdatedAt) {

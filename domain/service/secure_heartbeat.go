@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"nexus-core/global"
-
 	"gorm.io/gorm"
 )
 
@@ -17,23 +15,23 @@ func (s *AccessService) SecureHeartbeat(ctx context.Context, device string, prod
 		return nil, invalidDevice()
 	}
 	token := p.opened.Request.Token
-	if token == "" || global.DatabaseSeatsEnabled() || global.DB.Dialector.Name() != "sqlite" {
-		if err := AcceptProof(ctx, product, device); err != nil {
+	if token == "" || s.rt.databaseSeatsEnabled() || s.rt.db().Dialector.Name() != "sqlite" {
+		if err := s.AcceptProof(ctx, product, device); err != nil {
 			return nil, err
 		}
 		return s.HeartbeatSession(ctx, device, product, version, token)
 	}
-	if err := verifyDeviceProof(ctx, product, device); err != nil {
+	if err := s.verifyDeviceProof(ctx, product, device); err != nil {
 		return nil, err
 	}
-	b, err := confirmSignedHeartbeat(ctx, p, device, product, version)
+	b, err := s.confirmSignedHeartbeat(ctx, p, device, product, version)
 	if err != nil {
 		return nil, err
 	}
-	return heartbeatResult(ctx, b, token)
+	return s.heartbeatResult(ctx, b, token)
 }
 
-func confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, product uint, version string) (*confirmedHeartbeat, error) {
+func (s *AccessService) confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, product uint, version string) (*confirmedHeartbeat, error) {
 	// A verified certificate supplies the lock identity only. No database
 	// connection is held while waiting. Re-read the live product, session and
 	// grant in the transaction, and demand the same license under that lock.
@@ -44,12 +42,12 @@ func confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, 
 	consumeOnFailure := func(original error) error {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		if err := claimProof(global.DB.WithContext(saveCtx), req); err != nil && ErrorKindOf(err) != ErrorKindConflict {
+		if err := s.claimProof(s.rt.db().WithContext(saveCtx), req); err != nil && ErrorKindOf(err) != ErrorKindConflict {
 			return err
 		}
 		return original
 	}
-	unlock, err := lockLicense(ctx, p.cert.LicenseID)
+	unlock, err := s.rt.locks().LockLicense(ctx, p.cert.LicenseID)
 	if err != nil {
 		return nil, consumeOnFailure(err)
 	}
@@ -61,8 +59,8 @@ func confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, 
 	// Bound the independent commit, and stop business writes on cancellation.
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
-	err = global.DB.WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
-		if err := claimProof(tx, req); err != nil {
+	err = s.rt.db().WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
+		if err := s.claimProof(tx, req); err != nil {
 			return err
 		}
 		claimed = true
@@ -88,7 +86,7 @@ func confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, 
 		if err := tx.Exec("SAVEPOINT heartbeat_write").Error; err != nil {
 			return err
 		}
-		b, denied = admitHeartbeatSnapshot(ctx, tx, snapshot, product, device, "", req.Token, true)
+		b, denied = s.admitHeartbeatSnapshot(ctx, tx, snapshot, product, device, "", req.Token, true)
 		if denied == nil {
 			denied = ctx.Err()
 		}
@@ -106,6 +104,6 @@ func confirmSignedHeartbeat(ctx context.Context, p *deviceProof, device string, 
 	if denied != nil {
 		return nil, denied
 	}
-	b.publishSeat()
+	s.publishSeat(b)
 	return b, nil
 }

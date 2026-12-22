@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"nexus-core/domain/entity"
-	"nexus-core/global"
-	"nexus-core/monitor"
 	"nexus-core/persistence/model"
 
 	"gorm.io/gorm"
@@ -33,9 +31,9 @@ func (s *LicenseService) RenewLicense(ctx context.Context, cmd RenewLicenseComma
 	}
 	// 对所有数据库使用相同的大小写规则。
 	cmd.OperationID = strings.ToLower(cmd.OperationID)
-	db := global.DB.WithContext(ctx)
+	db := s.rt.db().WithContext(ctx)
 	for attempt := 1; attempt <= 12; attempt++ {
-		err := renewOnce(ctx, db, cmd)
+		err := s.renewOnce(ctx, db, cmd)
 		if !errors.Is(err, errStaleLicense) && !sqliteContention(db, err) {
 			return err
 		}
@@ -58,7 +56,7 @@ func sqliteContention(db *gorm.DB, err error) bool {
 	return code == 5 || code == 6
 }
 
-func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error {
+func (s *LicenseService) renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error {
 	// Read both sides of an idempotent renewal in one snapshot, outside
 	// the write transaction. Release the connection before waiting for the
 	// license lock. A concurrent change still invalidates the CAS below.
@@ -91,7 +89,7 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 		return nil
 	}
 
-	unlock, err := lockLicense(ctx, cmd.ID)
+	unlock, err := s.rt.locks().LockLicense(ctx, cmd.ID)
 	if err != nil {
 		return err
 	}
@@ -121,7 +119,7 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 			return errStaleLicense
 		}
 		if wasExpired || license.Status == entity.StatusExpired {
-			if err := clearBindingSession(tx.Where("license_id = ?", license.ID), false); err != nil {
+			if err := s.rt.clearBindingSession(tx.Where("license_id = ?", license.ID), false); err != nil {
 				return err
 			}
 		}
@@ -146,10 +144,10 @@ func renewOnce(ctx context.Context, db *gorm.DB, cmd RenewLicenseCommand) error 
 	// A deadline more than one idle window away cannot cap any current seat.
 	window := now.Add(seatTimeout)
 	if wasExpired {
-		monitor.GlobalMonitor.ReleaseMatching(licenseSeats(row.ID))
+		s.rt.monitor().ReleaseMatching(licenseSeats(row.ID))
 	} else if (row.ExpiredAt != nil && row.ExpiredAt.Before(window)) ||
 		(license.ExpiredAt != nil && license.ExpiredAt.Before(window)) {
-		monitor.GlobalMonitor.UpdateLicenseDeadline(row.ID, license.ExpiredAt)
+		s.rt.monitor().UpdateLicenseDeadline(row.ID, license.ExpiredAt)
 	}
 	return nil
 }

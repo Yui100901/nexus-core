@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"hash/maphash"
+	"fmt"
 	"time"
 
 	"nexus-core/domain/entity"
@@ -13,25 +13,96 @@ import (
 	"gorm.io/gorm"
 )
 
-var (
-	deviceEnrollments = newLifecycleSlots()
-	deviceSeed        = maphash.MakeSeed()
-)
-
 // A device can first register for two licenses at once. Hold the device slot
 // across lookup, creation/restoration and commit to give both the same node ID.
-func enrollmentTransaction(ctx context.Context, id uint, deviceCode string, change func(*gorm.DB) error) error {
-	unlock, err := lockLicense(ctx, id)
+func (r *Runtime) enrollmentTransaction(ctx context.Context, id uint, deviceCode string, change func(*gorm.DB) error) error {
+	unlock, err := r.locks().LockEnrollment(ctx, id, deviceCode)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	release, err := deviceEnrollments.acquire(ctx, uint(maphash.String(deviceSeed, deviceCode)))
+	return r.commitSeatChange(ctx, nil, change)
+}
+
+// registrationLicense checks the live policy, license and version in that
+// order. The initial key lookup only selected the admission lock.
+func registrationLicense(ctx context.Context, tx *gorm.DB, cmd AccessCommand, licenseID uint) (*entity.License, error) {
+	productID, versionCode, licenseKey := cmd.ProductID, cmd.VersionCode, cmd.LicenseKey
+	// Read the live application and only the requested and minimum
+	// versions under the enrollment lock, regardless of release history.
+	lookup, err := lookupHeartbeat(ctx, tx, productID, versionCode, "")
 	if err != nil {
-		return err
+		return nil, WrapInternal("get product failed", err)
 	}
-	defer release()
-	return commitSeatChange(ctx, nil, change)
+	// A deleted product may still have an application policy. Preserve
+	// its original denial even when the product join found no row.
+	if lookup.product == nil {
+		lookup.app, err = application(tx, productID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := checkAccessPolicy(ctx, lookup.app); err != nil {
+		return nil, err
+	}
+	license, err := GetLicenseEntityByKey(ctx, tx, licenseKey)
+	if err != nil {
+		return nil, WrapInternal("get license failed", err)
+	}
+	if license == nil || license.ID != licenseID {
+		return nil, accessDenied(ErrorKindBadRequest, "license_invalid", "invalid license")
+	}
+	if license.ProductID != productID {
+		return nil, accessDenied(ErrorKindForbidden, "product_mismatch", fmt.Sprintf("license does not support product id %d", productID))
+	}
+
+	product := lookup.product
+	if product == nil {
+		return nil, accessDenied(ErrorKindBadRequest, "product_invalid", "invalid product")
+	}
+	if err := requireEnabledProduct(product.Status); err != nil {
+		return nil, err
+	}
+	if !product.CheckVersionSupportedByCode(versionCode) {
+		return nil, accessDenied(ErrorKindBadRequest, "version_unsupported", "version not supported")
+	}
+	return license, nil
+}
+
+// Activation is prepared in memory. Persist it only after the binding
+// succeeds, in the same transaction as the credentials and audit entry.
+func prepareActivation(license *entity.License) (bool, error) {
+	switch license.CalculateStatus(time.Now()) {
+	case entity.StatusInactive:
+		if !license.Activate(time.Now()) || !license.IsActive() {
+			return false, accessDenied(ErrorKindConflict, "activation_failed", "license activation failed")
+		}
+		return true, nil
+	case entity.StatusExpired:
+		return false, accessDenied(ErrorKindConflict, "license_expired", "license not available")
+	case entity.StatusRevoked:
+		return false, accessDenied(ErrorKindConflict, "license_revoked", "license not available")
+	}
+	return false, nil
+}
+
+func persistActivation(tx *gorm.DB, license *entity.License) error {
+	activation := tx.Model(&model.License{}).
+		Where("id = ? AND lifecycle_version = ? AND status = ?", license.ID, license.LifecycleVersion, entity.StatusInactive).
+		Updates(map[string]interface{}{
+			"activated_at":      license.ActivatedAt,
+			"expired_at":        license.ExpiredAt,
+			"status":            int(license.Status),
+			"lifecycle_version": gorm.Expr("lifecycle_version + 1"),
+		})
+	if activation.Error != nil {
+		return WrapInternal("update license activation failed", activation.Error)
+	}
+	if activation.RowsAffected != 1 {
+		return accessDenied(ErrorKindConflict, "registration_changed", "license changed during activation, retry registration")
+	}
+	license.LifecycleVersion++
+	return nil
 }
 
 // The device code stays unique after a soft delete. Only inspect the fields
@@ -129,7 +200,7 @@ func (s *NodeService) CleanUnboundNodeCount(ctx context.Context) (int64, error) 
 	removed := make(map[uint]bool)
 	match := func(key *monitor.OnlineNodeKey) bool { return removed[key.NodeID] }
 	var deleted int64
-	err := releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
+	err := s.rt.releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
 		// GORM filters deleted bindings in the subquery. Repeat the condition
 		// on the write, so a stale candidate cannot delete a newly bound node.
 		bound := tx.Model(&model.NodeLicenseBinding{}).Select("1").

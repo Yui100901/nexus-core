@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 
 	"github.com/gorilla/websocket"
@@ -22,6 +21,9 @@ type ControlCommandResponse struct {
 }
 
 type ControlWebSocketHub struct {
+	service     *ControlService
+	done        chan struct{}
+	active      sync.WaitGroup
 	mu          sync.RWMutex
 	connections map[uint]*controlWebSocketConnection
 	upgrader    websocket.Upgrader
@@ -29,18 +31,59 @@ type ControlWebSocketHub struct {
 
 type controlWebSocketConnection struct {
 	identity nodeIdentity
+	cancel   context.CancelFunc
 	conn     *websocket.Conn
 	writeMu  sync.Mutex
 	mu       sync.Mutex
 	pending  map[uint]chan ControlCommandResponse
 }
 
+// DefaultControlWebSocketHub is reserved for legacy standalone services.
 var DefaultControlWebSocketHub = NewControlWebSocketHub()
 
 func NewControlWebSocketHub() *ControlWebSocketHub {
+	return newControlWebSocketHub(nil)
+}
+
+func (s *ControlService) webSockets() *ControlWebSocketHub {
+	if s.rt == nil {
+		return DefaultControlWebSocketHub
+	}
+	return s.rt.controlHub
+}
+
+// ServeWebSocket registers a node on the same hub used for command dispatch.
+func (s *ControlService) ServeWebSocket(w http.ResponseWriter, r *http.Request, nodeID uint) error {
+	return s.webSockets().ServeHTTP(w, r, nodeID)
+}
+
+func newControlWebSocketHub(rt *Runtime) *ControlWebSocketHub {
 	return &ControlWebSocketHub{
+		service:     rt.Control(),
+		done:        make(chan struct{}),
 		connections: make(map[uint]*controlWebSocketConnection),
 	}
+}
+
+// CloseControlWebSockets drains hijacked handlers before the runtime's database
+// is closed. net/http.Shutdown does not wait for upgraded connections.
+func (r *Runtime) CloseControlWebSockets() {
+	if r == nil || r.controlHub == nil {
+		return
+	}
+	h := r.controlHub
+	h.mu.Lock()
+	connections := h.connections
+	if connections != nil {
+		h.connections = nil
+		close(h.done)
+	}
+	h.mu.Unlock()
+
+	for _, conn := range connections {
+		conn.close()
+	}
+	h.active.Wait()
 }
 
 func (h *ControlWebSocketHub) ServeHTTP(w http.ResponseWriter, r *http.Request, nodeID uint) error {
@@ -48,8 +91,14 @@ func (h *ControlWebSocketHub) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 		return ErrBadRequest("node_id is required")
 	}
 
+	select {
+	case <-h.done:
+		return ErrConflict("control websocket hub is closed")
+	default:
+	}
+
 	id := nodeFromContext(r.Context())
-	if err := id.authorize(r.Context(), nodeID, nil); err != nil {
+	if err := h.service.authorizeNode(r.Context(), id, nodeID, nil); err != nil {
 		return err
 	}
 	wsConn, err := h.upgrader.Upgrade(w, r, nil)
@@ -57,15 +106,21 @@ func (h *ControlWebSocketHub) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 		return WrapInternal("upgrade websocket failed", err)
 	}
 
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer wsConn.Close()
 	wsConn.SetReadLimit(1 << 20)
 	conn := &controlWebSocketConnection{
 		identity: id,
+		cancel:   cancel,
 		conn:     wsConn,
 		pending:  make(map[uint]chan ControlCommandResponse),
 	}
-	h.register(conn)
+	if !h.register(conn) {
+		return nil // Shutdown raced with the upgrade.
+	}
+	defer h.active.Done()
 	defer h.unregister(id.bindingID, conn)
-	defer wsConn.Close()
 
 	for {
 		var response ControlCommandResponse
@@ -84,13 +139,13 @@ func (h *ControlWebSocketHub) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 			continue
 		}
 		var command model.ControlCommand
-		err := global.DB.WithContext(r.Context()).
+		err := h.service.rt.db().WithContext(ctx).
 			Where("id = ? AND node_id = ? AND binding_id = ?", response.CommandID, nodeID, id.bindingID).Limit(1).Find(&command).Error
 		if err == nil && command.ID == 0 {
 			continue
 		}
 		if err == nil {
-			err = applyControlCommandResponse(r.Context(), &command, response)
+			err = h.service.applyControlCommandResponse(ctx, &command, response)
 		}
 		if err != nil && ErrorKindOf(err) == ErrorKindInternal {
 			// Reconnect and submit the same receipt by command ID.
@@ -105,11 +160,11 @@ func (h *ControlWebSocketHub) Dispatch(ctx context.Context, command *model.Contr
 		return ErrConflict("node websocket connection is not active")
 	}
 
-	serviceDef, err := NewControlService().getEnabledControlService(ctx, command.ServiceIdentifier)
+	serviceDef, err := h.service.getEnabledControlService(ctx, command.ServiceIdentifier)
 	if err != nil {
 		return err
 	}
-	if err := conn.identity.authorize(ctx, command.NodeID, serviceDef); err != nil {
+	if err := h.service.authorizeNode(ctx, conn.identity, command.NodeID, serviceDef); err != nil {
 		return err
 	}
 	payload, err := marshalControlDispatchMessage(command)
@@ -121,21 +176,30 @@ func (h *ControlWebSocketHub) Dispatch(ctx context.Context, command *model.Contr
 	defer conn.unregisterPending(command.ID)
 
 	if err := conn.write(payload); err != nil {
-		return WrapInternal("send websocket control command failed", err)
+		select {
+		case <-h.done:
+			// A shutdown can interrupt a write after bytes reached the node.
+			return afterDispatch(WrapInternal("control websocket hub is closed", err))
+		default:
+			return WrapInternal("send websocket control command failed", err)
+		}
 	}
 
-	timer := time.NewTimer(controlDispatchTimeout())
+	timer := time.NewTimer(h.service.controlDispatchTimeout())
 	defer timer.Stop()
 
 	select {
+	case <-h.done:
+		// The command may already have run. Keep it eligible for a receipt.
+		return afterDispatch(ErrInternal("control websocket hub is closed"))
 	case <-ctx.Done():
 		return afterDispatch(WrapInternal("wait websocket control response canceled", ctx.Err()))
 	case <-timer.C:
 		message := "websocket control command timeout"
 		now := time.Now()
-		return afterDispatch(saveControlResult(WithAuditOperator(ctx, "system"), command, "timeout", "timeout", ControlCommandStatusTimeout, &message, []byte("{}"), &now))
+		return afterDispatch(h.service.saveControlResult(WithAuditOperator(ctx, "system"), command, "timeout", "timeout", ControlCommandStatusTimeout, &message, []byte("{}"), &now))
 	case response := <-responseCh:
-		return afterDispatch(applyControlCommandResponse(conn.identity.withContext(ctx), command, response))
+		return afterDispatch(h.service.applyControlCommandResponse(conn.identity.withContext(ctx), command, response))
 	}
 }
 
@@ -143,14 +207,26 @@ func (h *ControlWebSocketHub) IsOnline(bindingID uint) bool {
 	return h.get(bindingID) != nil
 }
 
-func (h *ControlWebSocketHub) register(conn *controlWebSocketConnection) {
+func (h *ControlWebSocketHub) register(conn *controlWebSocketConnection) bool {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if old := h.connections[conn.identity.bindingID]; old != nil {
-		_ = old.conn.Close()
+	// Shutdown detaches the map under this same lock before waiting.
+	if h.connections == nil {
+		h.mu.Unlock()
+		return false
 	}
+	h.active.Add(1)
+	old := h.connections[conn.identity.bindingID]
 	h.connections[conn.identity.bindingID] = conn
+	h.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
+	return true
+}
+
+func (c *controlWebSocketConnection) close() {
+	c.cancel()
+	_ = c.conn.Close()
 }
 
 func (h *ControlWebSocketHub) unregister(bindingID uint, conn *controlWebSocketConnection) {
@@ -203,15 +279,15 @@ func (c *controlWebSocketConnection) write(payload []byte) error {
 	return c.conn.WriteMessage(websocket.TextMessage, payload)
 }
 
-func applyControlCommandResponse(ctx context.Context, command *model.ControlCommand, response ControlCommandResponse) error {
+func (s *ControlService) applyControlCommandResponse(ctx context.Context, command *model.ControlCommand, response ControlCommandResponse) error {
 	if response.CommandID != command.ID {
 		return ErrForbidden("control command mismatch")
 	}
-	if err := authorizeControlResponse(ctx, command); err != nil {
+	if err := s.authorizeControlResponse(ctx, command); err != nil {
 		return err
 	}
 	status, event, message := controlStatusFromResponse(response)
-	return completeControlCommand(ctx, command, status, event, message, response.Result, nil)
+	return s.completeControlCommand(ctx, command, status, event, message, response.Result, nil)
 }
 
 func controlStatusFromResponse(response ControlCommandResponse) (int, string, *string) {

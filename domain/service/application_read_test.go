@@ -46,7 +46,7 @@ func TestApplicationReadSharesOnlyPendingLookup(t *testing.T) {
 	policy, err := ConfigureAccess(t.Context(), f.product.ID, "enable")
 	requireSeatSuccess(t, err)
 	profile := *policy.Profile
-	defer keyCache.Delete(profile)
+	defer legacyAccess.keyCache.Delete(profile)
 	device, err := secureaccess.NewKeys()
 	requireSeatSuccess(t, err)
 	raw, _, err := secureaccess.SealCompactRequest(profile, device.Signing, secureaccess.Request{Op: "register", Data: []byte("{}")})

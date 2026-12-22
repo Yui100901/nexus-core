@@ -6,12 +6,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"sync/atomic"
 	"time"
 
 	"nexus-core/deviceidentity"
 	"nexus-core/domain/entity"
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 	"nexus-core/secureaccess"
 
@@ -21,6 +19,9 @@ import (
 type proofKey struct{}
 
 type deviceProof struct {
+	// Trusted proof contexts may only be consumed by the runtime which
+	// opened them, including when two databases share a restored profile.
+	owner             *accessState
 	profile           secureaccess.Profile
 	keys              secureaccess.Keys
 	opened            *secureaccess.Opened
@@ -37,23 +38,28 @@ func invalidDevice() error {
 	return accessDenied(ErrorKindForbidden, "device_proof_invalid", "valid device proof required")
 }
 
+// Deprecated: use AccessService.OpenSecure.
+func OpenSecure(ctx context.Context, appKey string, raw []byte) (context.Context, *secureaccess.Opened, error) {
+	return (&AccessService{}).OpenSecure(ctx, appKey, raw)
+}
+
 // OpenSecure authenticates the wire request. The product and binding are
 // re-read at admission, since a concurrent administrator can revoke either.
-func OpenSecure(ctx context.Context, appKey string, raw []byte) (context.Context, *secureaccess.Opened, error) {
+func (s *AccessService) OpenSecure(ctx context.Context, appKey string, raw []byte) (context.Context, *secureaccess.Opened, error) {
 	if len(appKey) != 32 {
 		return ctx, nil, invalidDevice()
 	}
 	if _, err := hex.DecodeString(appKey); err != nil {
 		return ctx, nil, invalidDevice()
 	}
-	p, err := readApplication(ctx, global.DB, appKey)
+	p, err := readApplication(ctx, s.rt.db(), appKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ctx, nil, invalidDevice()
 	}
 	if err != nil {
 		return ctx, nil, WrapInternal("read application", err)
 	}
-	keys, err := loadKeys(p)
+	keys, err := s.state().loadKeys(p)
 	if err != nil {
 		return ctx, nil, WrapInternal("access key unavailable", err)
 	}
@@ -61,29 +67,33 @@ func OpenSecure(ctx context.Context, appKey string, raw []byte) (context.Context
 	if err != nil {
 		return ctx, nil, invalidDevice()
 	}
-	proof := &deviceProof{profile: p, keys: keys, opened: opened}
+	proof := &deviceProof{owner: s.state(), profile: p, keys: keys, opened: opened}
 	return context.WithValue(ctx, proofKey{}, proof), opened, nil
 }
 
-// Persist each signed request ID across protocol switches and service restarts.
-// Cleanup is bounded. Retain through the last admissible second, including
-// requests signed by devices whose clocks run ahead.
-var cleanupCounter atomic.Uint64
-
+// Deprecated: use AccessService.AcceptProof.
 func AcceptProof(ctx context.Context, productID uint, deviceCode string) error {
-	if err := verifyDeviceProof(ctx, productID, deviceCode); err != nil {
-		return err
-	}
-	return claimProof(global.DB.WithContext(ctx), proofOf(ctx).opened.Request)
+	return (&AccessService{}).AcceptProof(ctx, productID, deviceCode)
 }
 
-func verifyDeviceProof(ctx context.Context, productID uint, deviceCode string) error {
+func (s *AccessService) AcceptProof(ctx context.Context, productID uint, deviceCode string) error {
+	if err := s.verifyDeviceProof(ctx, productID, deviceCode); err != nil {
+		return err
+	}
+	return s.claimProof(s.rt.db().WithContext(ctx), proofOf(ctx).opened.Request)
+}
+
+func (s *AccessService) verifyDeviceProof(ctx context.Context, productID uint, deviceCode string) error {
 	p := proofOf(ctx)
-	if p == nil || productID == 0 || productID != p.profile.ProductID || deviceCode == "" {
+	if p == nil || p.owner != s.state() || productID == 0 || productID != p.profile.ProductID || deviceCode == "" {
 		return invalidDevice()
 	}
 	req := p.opened.Request
-	deadline, err := deviceidentity.VerifyWithDeadline(req.Attestation, p.opened.DevicePublic, productID, deviceCode)
+	policy := s.state().policy
+	if s.rt == nil {
+		policy = deviceidentity.PolicyFromEnv()
+	}
+	deadline, err := policy.VerifyWithDeadline(req.Attestation, p.opened.DevicePublic, productID, deviceCode)
 	if err != nil {
 		return invalidDevice()
 	}
@@ -103,7 +113,10 @@ func verifyDeviceProof(ctx context.Context, productID uint, deviceCode string) e
 	return nil
 }
 
-func claimProof(db *gorm.DB, req secureaccess.Request) error {
+// Persist each signed request ID across protocol switches and service restarts.
+// Cleanup is bounded. Retain through the last admissible second, including
+// requests signed by devices whose clocks run ahead.
+func (s *AccessService) claimProof(db *gorm.DB, req secureaccess.Request) error {
 	now := time.Now().Unix()
 	if req.IssuedAt < now-secureaccess.ClockSkewSeconds || req.IssuedAt > now+secureaccess.ClockSkewSeconds {
 		return invalidDevice()
@@ -115,7 +128,7 @@ func claimProof(db *gorm.DB, req secureaccess.Request) error {
 	if r.RowsAffected != 1 {
 		return accessDenied(ErrorKindConflict, "request_replayed", "duplicate request")
 	}
-	if cleanupCounter.Add(1)%128 == 1 {
+	if s.state().cleanupCounter.Add(1)%128 == 1 {
 		if err := db.Exec("DELETE FROM access_nonce WHERE rowid IN (SELECT rowid FROM access_nonce WHERE expires < ? LIMIT 512)", now).Error; err != nil {
 			return WrapInternal("expire request ids", err)
 		}
@@ -210,12 +223,12 @@ type ResumeResult struct {
 // invalidation clears the hash and certificate serial, requiring re-enrollment.
 func (s *AccessService) Resume(ctx context.Context, device string, product uint, version string) (*ResumeResult, error) {
 	p := proofOf(ctx)
-	if p == nil || p.cert.LicenseID == 0 {
+	if p == nil || p.owner != s.state() || p.cert.LicenseID == 0 {
 		return nil, invalidDevice()
 	}
 	c := p.cert
 	var out ResumeResult
-	err := enrollmentTransaction(ctx, c.LicenseID, device, func(tx *gorm.DB) error {
+	err := s.rt.enrollmentTransaction(ctx, c.LicenseID, device, func(tx *gorm.DB) error {
 		if err := requireAccessPolicy(ctx, tx, product); err != nil {
 			return err
 		}
@@ -239,7 +252,7 @@ func (s *AccessService) Resume(ctx context.Context, device string, product uint,
 		if license == nil || license.ProductID != product {
 			return invalidDevice()
 		}
-		if err = requireHeartbeatLicense(license, time.Now()); err != nil {
+		if err = s.rt.requireHeartbeatLicense(license, time.Now()); err != nil {
 			return err
 		}
 		n, err := GetNodeEntityByCode(ctx, tx, device)

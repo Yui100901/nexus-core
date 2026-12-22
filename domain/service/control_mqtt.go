@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 
 	paho "github.com/eclipse/paho.mqtt.golang"
@@ -24,11 +23,14 @@ type MQTTPublisher interface {
 	Publish(ctx context.Context, topic string, payload []byte) error
 }
 
-type PahoMQTTPublisher struct{}
+type PahoMQTTPublisher struct {
+	rt *Runtime
+}
 
+// DefaultMQTTPublisher is used only by the legacy standalone constructor.
 var DefaultMQTTPublisher MQTTPublisher = PahoMQTTPublisher{}
 
-func dispatchMQTTControlCommand(ctx context.Context, command *model.ControlCommand, capability *model.NodeServiceCapability) error {
+func (s *ControlService) dispatchMQTTControlCommand(ctx context.Context, command *model.ControlCommand, capability *model.NodeServiceCapability) error {
 	if capability.Endpoint == nil || strings.TrimSpace(*capability.Endpoint) == "" {
 		return ErrBadRequest("endpoint topic is required for mqtt protocol")
 	}
@@ -37,14 +39,21 @@ func dispatchMQTTControlCommand(ctx context.Context, command *model.ControlComma
 	if err != nil {
 		return err
 	}
-	if err := DefaultMQTTPublisher.Publish(ctx, strings.TrimSpace(*capability.Endpoint), payload); err != nil {
-		return err
-	}
-	return nil
+	return s.mqttPublisher().Publish(ctx, strings.TrimSpace(*capability.Endpoint), payload)
 }
 
-func (PahoMQTTPublisher) Publish(ctx context.Context, topic string, payload []byte) error {
-	cfg := global.GetConfig().MQTT
+func (s *ControlService) mqttPublisher() MQTTPublisher {
+	if s.rt == nil {
+		return DefaultMQTTPublisher
+	}
+	if s.rt.publisher != nil {
+		return s.rt.publisher
+	}
+	return PahoMQTTPublisher{rt: s.rt}
+}
+
+func (p PahoMQTTPublisher) Publish(ctx context.Context, topic string, payload []byte) error {
+	cfg := p.rt.configOrDefault().MQTT
 	if strings.TrimSpace(cfg.BrokerURL) == "" {
 		return ErrInternal("mqtt broker is not configured")
 	}

@@ -26,7 +26,7 @@ func signedRegistration(t testing.TB, f *flowFixture, req secureaccess.Request) 
 		t.Fatal(err)
 	}
 	profile := *policy.Profile
-	t.Cleanup(func() { keyCache.Delete(profile) })
+	t.Cleanup(func() { legacyAccess.keyCache.Delete(profile) })
 	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

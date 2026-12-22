@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"nexus-core/domain/entity"
-	"nexus-core/global"
-	"nexus-core/monitor"
-	"nexus-core/persistence/model"
 	"strings"
 	"time"
+
+	"nexus-core/domain/entity"
+	"nexus-core/monitor"
+	"nexus-core/persistence/model"
 
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -19,11 +19,17 @@ import (
 // NodeService 提供节点相关的业务逻辑服务
 // 管理节点的创建、查询、绑定等操作
 type NodeService struct {
+	rt *Runtime
 }
 
-// NewNodeService 创建新的节点服务实例
+// Nodes 管理节点和授权绑定。
+func (r *Runtime) Nodes() *NodeService {
+	return &NodeService{rt: r}
+}
+
+// Deprecated: use Runtime.Nodes to bind a specific application instance.
 func NewNodeService() *NodeService {
-	return &NodeService{}
+	return (*Runtime)(nil).Nodes()
 }
 
 // CreateNode 创建新节点
@@ -42,7 +48,7 @@ func (s *NodeService) CreateNode(ctx context.Context, cmd CreateNodeCommand) (*N
 		Metadata:   metadata,
 		Status:     entity.NodeStatusNormal,
 	}
-	if err := releaseAfterCommit(ctx, nil, func(tx *gorm.DB) error {
+	if err := s.rt.releaseAfterCommit(ctx, nil, func(tx *gorm.DB) error {
 		if err := createFreshNode(ctx, tx, n); err != nil {
 			return err
 		}
@@ -87,7 +93,7 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 
 	changed := false
 	match := func(key *monitor.OnlineNodeKey) bool { return changed && key.NodeID == cmd.ID }
-	if err := releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
+	if err := s.rt.releaseAfterCommit(ctx, match, func(tx *gorm.DB) error {
 		if cmd.DeviceCode != nil {
 			var before model.Node
 			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "device_code").First(&before, cmd.ID).Error
@@ -99,7 +105,7 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 			}
 			changed = before.DeviceCode != updates["device_code"]
 			if changed {
-				if err := invalidateBindingAccess(tx.Where("node_id = ?", cmd.ID)); err != nil {
+				if err := s.rt.invalidateBindingAccess(tx.Where("node_id = ?", cmd.ID)); err != nil {
 					return err
 				}
 			}
@@ -122,7 +128,7 @@ func (s *NodeService) UpdateNode(ctx context.Context, cmd UpdateNodeCommand) (*N
 
 // GetNodeDataByID 根据ID获取节点信息
 func (s *NodeService) GetNodeDataByID(ctx context.Context, id uint) (*NodeData, error) {
-	pNode, err := nodeRepo.GetByID(ctx, global.DB.WithContext(ctx), id)
+	pNode, err := nodeRepo.GetByID(ctx, s.rt.db().WithContext(ctx), id)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +147,7 @@ func (s *NodeService) GetNodeDataByID(ctx context.Context, id uint) (*NodeData, 
 // GetByDeviceCode 根据设备码获取节点信息
 // 主要用于心跳验证时根据设备码查找节点
 func (s *NodeService) GetByDeviceCode(ctx context.Context, code string) (*NodeData, error) {
-	pNode, err := nodeRepo.GetByDeviceCode(ctx, global.DB.WithContext(ctx), code)
+	pNode, err := nodeRepo.GetByDeviceCode(ctx, s.rt.db().WithContext(ctx), code)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +164,7 @@ func (s *NodeService) GetByDeviceCode(ctx context.Context, code string) (*NodeDa
 }
 
 func (s *NodeService) ListNodes(ctx context.Context, cmd ListNodesCommand) ([]NodeData, error) {
-	query := global.DB.WithContext(ctx).Model(&model.Node{}).Order("id DESC")
+	query := s.rt.db().WithContext(ctx).Model(&model.Node{}).Order("id DESC")
 	if cmd.DeviceCode != nil && strings.TrimSpace(*cmd.DeviceCode) != "" {
 		query = query.Where("device_code LIKE ?", "%"+strings.TrimSpace(*cmd.DeviceCode)+"%")
 	}
@@ -192,7 +198,7 @@ func (s *NodeService) ListNodes(ctx context.Context, cmd ListNodesCommand) ([]No
 
 // DeleteNode 删除节点，并移除所有绑定
 func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
-	return releaseAfterCommit(ctx, nodeSeats(id), func(tx *gorm.DB) error {
+	return s.rt.releaseAfterCommit(ctx, nodeSeats(id), func(tx *gorm.DB) error {
 		var activeBindings []model.NodeLicenseBinding
 		if err := tx.Where("node_id = ? AND status = ?", id, entity.BindingStatusBound).
 			Find(&activeBindings).Error; err != nil {
@@ -223,36 +229,36 @@ func (s *NodeService) DeleteNode(ctx context.Context, id uint) error {
 }
 
 func (s *NodeService) BanNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
-	return releaseAfterCommit(ctx, nodeSeats(cmd.NodeID), func(tx *gorm.DB) error {
-		return transitionNode(ctx, tx, cmd, "ban")
+	return s.rt.releaseAfterCommit(ctx, nodeSeats(cmd.NodeID), func(tx *gorm.DB) error {
+		return s.rt.transitionNode(ctx, tx, cmd, "ban")
 	})
 }
 
 func (s *NodeService) UnbanNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return transitionNode(ctx, tx, cmd, "unban")
+	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.rt.transitionNode(ctx, tx, cmd, "unban")
 	})
 }
 
 func (s *NodeService) ForceOfflineNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
-	return releaseAfterCommit(ctx, nodeSeats(cmd.NodeID), func(tx *gorm.DB) error {
-		return transitionNode(ctx, tx, cmd, "force_offline")
+	return s.rt.releaseAfterCommit(ctx, nodeSeats(cmd.NodeID), func(tx *gorm.DB) error {
+		return s.rt.transitionNode(ctx, tx, cmd, "force_offline")
 	})
 }
 
 func (s *NodeService) RestoreOnlineNode(ctx context.Context, cmd UpdateNodeStatusCommand) error {
-	return global.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return restoreNodeOnline(ctx, tx, cmd.NodeID, cmd.Reason, "restore_online")
+	return s.rt.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.rt.restoreNodeOnline(ctx, tx, cmd.NodeID, cmd.Reason, "restore_online")
 	})
 }
 
-func restoreNodeOnline(ctx context.Context, db *gorm.DB, nodeID uint, reason *string, action string) error {
-	return transitionNode(ctx, db, UpdateNodeStatusCommand{NodeID: nodeID, Reason: reason}, action)
+func (r *Runtime) restoreNodeOnline(ctx context.Context, db *gorm.DB, nodeID uint, reason *string, action string) error {
+	return r.transitionNode(ctx, db, UpdateNodeStatusCommand{NodeID: nodeID, Reason: reason}, action)
 }
 
 // Check the source state in the write itself. A registration or a stale admin
 // action must never clear a ban committed after the caller last read the node.
-func transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusCommand, action string) error {
+func (r *Runtime) transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusCommand, action string) error {
 	now := time.Now()
 	reason := normalizeOptionalReason(cmd.Reason)
 	var from []int
@@ -308,7 +314,7 @@ func transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusComman
 	}
 
 	if action == "ban" || action == "force_offline" {
-		if err := invalidateBindingAccess(tx.Where("node_id = ?", cmd.NodeID)); err != nil {
+		if err := r.invalidateBindingAccess(tx.Where("node_id = ?", cmd.NodeID)); err != nil {
 			return err
 		}
 	}
@@ -320,7 +326,7 @@ func transitionNode(ctx context.Context, tx *gorm.DB, cmd UpdateNodeStatusComman
 func (s *NodeService) AddBinding(ctx context.Context, cmd AddBindingCommand) error {
 	nodeID, licenseID := cmd.NodeID, cmd.LicenseID
 
-	return changeLicenseSeats(ctx, licenseID, nil, func(tx *gorm.DB) error {
+	return s.rt.changeLicenseSeats(ctx, licenseID, nil, func(tx *gorm.DB) error {
 		// 检查 License 是否存在
 		var pLicense model.License
 		if err := tx.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
@@ -367,7 +373,7 @@ func (s *NodeService) AddBinding(ctx context.Context, cmd AddBindingCommand) err
 
 func (s *NodeService) AutoBind(ctx context.Context, cmd AutoBindCommand) error {
 	deviceCode, licenseID := cmd.DeviceCode, cmd.LicenseID
-	return enrollmentTransaction(ctx, licenseID, deviceCode, func(tx *gorm.DB) error {
+	return s.rt.enrollmentTransaction(ctx, licenseID, deviceCode, func(tx *gorm.DB) error {
 		// 检查 License 是否存在
 		license, err := GetLicenseEntityByID(ctx, tx, licenseID)
 		if err != nil {
@@ -392,7 +398,7 @@ func (s *NodeService) AutoBind(ctx context.Context, cmd AutoBindCommand) error {
 			}
 			node = ToEntityNode(newNode)
 		} else if node.Status == entity.NodeStatusForcedOffline {
-			if err := restoreNodeOnline(ctx, tx, node.ID, nil, "auto_bind_restore_online"); err != nil {
+			if err := s.rt.restoreNodeOnline(ctx, tx, node.ID, nil, "auto_bind_restore_online"); err != nil {
 				return err
 			}
 			node.Status = entity.NodeStatusNormal
@@ -416,7 +422,7 @@ func (s *NodeService) UnbindByID(ctx context.Context, cmd UnbindCommand) error {
 	match := func(key *monitor.OnlineNodeKey) bool {
 		return key.NodeID == nodeID && key.LicenseID == licenseID
 	}
-	return changeLicenseSeats(ctx, licenseID, match, func(tx *gorm.DB) error {
+	return s.rt.changeLicenseSeats(ctx, licenseID, match, func(tx *gorm.DB) error {
 		// 查找是否已有绑定关系
 		var binding model.NodeLicenseBinding
 		err := tx.Where("node_id = ? AND license_id = ?", nodeID, licenseID).

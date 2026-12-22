@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"nexus-core/domain/entity"
-	"nexus-core/global"
 	"nexus-core/persistence/model"
 
 	"gorm.io/gorm"
@@ -58,15 +57,20 @@ type nodeIdentity struct {
 	digest    string
 }
 
+// AuthenticateNode uses the legacy process-wide dependencies.
+func AuthenticateNode(ctx context.Context, token string) (context.Context, error) {
+	return (*Runtime)(nil).AuthenticateNode(ctx, token)
+}
+
 // AuthenticateNode only establishes identity. Re-check live authorization at
 // each use, including after a long-running WebSocket handshake.
-func AuthenticateNode(ctx context.Context, token string) (context.Context, error) {
-	if !ControlEnabled() || !strings.HasPrefix(token, NodeTokenPrefix) {
+func (r *Runtime) AuthenticateNode(ctx context.Context, token string) (context.Context, error) {
+	if !r.ControlEnabled() || !strings.HasPrefix(token, NodeTokenPrefix) {
 		return nil, ErrForbidden("node identity required")
 	}
 	digest := controlTokenHash(token)
 	var b model.NodeLicenseBinding
-	err := global.DB.WithContext(ctx).Select("id", "node_id").
+	err := r.db().WithContext(ctx).Select("id", "node_id").
 		Where("control_token_hash = ? AND status = ?", digest, entity.BindingStatusBound).
 		First(&b).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -91,19 +95,19 @@ func nodeFromContext(ctx context.Context) nodeIdentity {
 
 // Keep the exact credential's binding, even when this device has other licenses.
 // A nil service is used only while establishing the transport.
-func (id nodeIdentity) authorize(ctx context.Context, nodeID uint, serviceDef *model.ControlService) error {
+func (s *ControlService) authorizeNode(ctx context.Context, id nodeIdentity, nodeID uint, serviceDef *model.ControlService) error {
 	if id.nodeID != nodeID || id.digest == "" {
 		return ErrForbidden("node identity mismatch")
 	}
-	return validateControlBinding(ctx, nodeID, id.bindingID, id.digest, serviceDef)
+	return s.validateControlBinding(ctx, nodeID, id.bindingID, id.digest, serviceDef)
 }
 
-func validateControlBinding(ctx context.Context, nodeID, bindingID uint, digest string, serviceDef *model.ControlService) error {
-	return validateControlBindingIn(ctx, global.DB.WithContext(ctx), nodeID, bindingID, digest, serviceDef)
+func (s *ControlService) validateControlBinding(ctx context.Context, nodeID, bindingID uint, digest string, serviceDef *model.ControlService) error {
+	return s.validateControlBindingIn(ctx, s.rt.db().WithContext(ctx), nodeID, bindingID, digest, serviceDef)
 }
 
-func validateControlBindingIn(ctx context.Context, db *gorm.DB, nodeID, bindingID uint, digest string, serviceDef *model.ControlService) error {
-	if !ControlEnabled() || nodeID == 0 || bindingID == 0 {
+func (s *ControlService) validateControlBindingIn(ctx context.Context, db *gorm.DB, nodeID, bindingID uint, digest string, serviceDef *model.ControlService) error {
+	if !s.rt.ControlEnabled() || nodeID == 0 || bindingID == 0 {
 		return ErrForbidden("valid control binding required")
 	}
 	var binding model.NodeLicenseBinding
@@ -153,16 +157,16 @@ func validateControlBindingIn(ctx context.Context, db *gorm.DB, nodeID, bindingI
 	return validateLicenseControlServiceScope(db, license.ID, serviceDef)
 }
 
-func authorizeControlResponse(ctx context.Context, command *model.ControlCommand) error {
+func (s *ControlService) authorizeControlResponse(ctx context.Context, command *model.ControlCommand) error {
 	id := nodeFromContext(ctx)
 	if command.BindingID != id.bindingID || command.NodeID != id.nodeID {
 		return ErrForbidden("control command belongs to another binding")
 	}
-	serviceDef, err := NewControlService().getEnabledControlService(ctx, command.ServiceIdentifier)
+	serviceDef, err := s.getEnabledControlService(ctx, command.ServiceIdentifier)
 	if err != nil {
 		return err
 	}
-	if err := id.authorize(ctx, command.NodeID, serviceDef); err != nil {
+	if err := s.authorizeNode(ctx, id, command.NodeID, serviceDef); err != nil {
 		return err
 	}
 	if command.Status == ControlCommandStatusPending {

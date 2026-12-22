@@ -101,7 +101,7 @@ func TestSharedSeatInvalidation(t *testing.T) {
 			}
 			f.checkSharedSeat(t, "")
 			// Resume a preflight paused before the other instance committed.
-			err = commitSharedHeartbeat(f.db, initial, &stale, "", func(*gorm.DB) error {
+			err = f.licenseService.rt.commitSharedHeartbeat(f.db, initial, &stale, "", func(*gorm.DB) error {
 				t.Fatal("stale heartbeat reached node write")
 				return nil
 			})
@@ -264,7 +264,7 @@ func TestSharedHeartbeatSessionRace(t *testing.T) {
 			}
 			before := f.sharedSeat(t, "a")
 			applied := false
-			err = commitSharedHeartbeat(f.db, grant, &stale, token, func(*gorm.DB) error {
+			err = f.licenseService.rt.commitSharedHeartbeat(f.db, grant, &stale, token, func(*gorm.DB) error {
 				applied = true
 				return nil
 			})
