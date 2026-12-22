@@ -2,15 +2,11 @@ package repository
 
 import (
 	"context"
+
 	"nexus-core/persistence/model"
 
 	"gorm.io/gorm"
 )
-
-//
-// @Author yfy2001
-// @Date 2026/1/20 10 29
-//
 
 type NodeRepository struct {
 }
@@ -21,10 +17,7 @@ func NewNodeRepository() *NodeRepository {
 
 // Create 创建节点
 func (r *NodeRepository) Create(ctx context.Context, db *gorm.DB, node *model.Node) error {
-	if err := gorm.G[model.Node](db).Create(ctx, node); err != nil {
-		return err
-	}
-	return nil
+	return Use(db.WithContext(ctx)).CreateNode(node)
 }
 
 // BatchCreateNode 批量创建节点（回填 ID）
@@ -34,28 +27,12 @@ func (r *NodeRepository) BatchCreateNode(ctx context.Context, db *gorm.DB, nodes
 
 // GetByID 根据 ID 获取节点信息
 func (r *NodeRepository) GetByID(ctx context.Context, db *gorm.DB, id uint) (*model.Node, error) {
-	m, err := GetOneByUniqueColumn[model.Node](ctx, db, "id", id)
-	if err != nil {
-		return nil, err
-	}
-	if m == nil {
-		return nil, nil
-	}
-
-	return m, nil
+	return optional(Use(db.WithContext(ctx)).NodeByID(id))
 }
 
 // GetByDeviceCode 根据设备码获取节点信息
 func (r *NodeRepository) GetByDeviceCode(ctx context.Context, db *gorm.DB, deviceCode string) (*model.Node, error) {
-	m, err := GetOneByUniqueColumn[model.Node](ctx, db, "device_code", deviceCode)
-	if err != nil {
-		return nil, err
-	}
-	if m == nil {
-		return nil, nil
-	}
-
-	return m, nil
+	return optional(Use(db.WithContext(ctx)).NodeByDeviceCode(deviceCode))
 }
 
 // DeleteNode 删除节点

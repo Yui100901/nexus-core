@@ -1,41 +1,39 @@
 package entity
 
 import (
+	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 )
 
-//
-// @Author yfy2001
-// @Date 2026/1/20 10 44
-//
-
-// Product 代表系统中的一个产品
-// 包含产品基本信息、版本列表和支持的最低版本
+// Product holds the versions belonging to a single product. Admission reads
+// may project only the requested version and the minimum supported version.
 type Product struct {
-	Status                ProductStatus // 1 启用，2 禁用，3 废弃
-	ID                    uint          // 产品唯一标识符
-	Name                  string        // 产品名称，具有唯一性
-	Description           *string       // 产品详细描述
-	MinSupportedVersionID *uint         // 最低支持的版本ID，用于版本兼容性检查，按时间，在此之前发布的版本将无法使用
-	VersionList           []Version     // 产品版本列表
+	Status                ProductStatus
+	ID                    uint
+	Name                  string
+	Description           *string
+	MinSupportedVersionID *uint
+	VersionList           []Version
 }
 
-// Version 表示产品的具体版本信息
+// Version codes are exact lookup keys. Release instants determine precedence.
 type Version struct {
 	ID          uint
-	VersionCode string     // 版本号，遵循语义化版本规范
-	ReleaseDate *time.Time // 版本发布时间
-	Description *string    // 版本详细说明
-	Status      int        // 版本状态，用于标识版本是否可用
+	VersionCode string
+	ReleaseDate *time.Time
+	Description *string
+	Status      int
 }
 
 type VersionStatus int
 
 const (
-	VersionStatusUnreleased VersionStatus = iota // 0 未发布
-	VersionStatusAvailable                       // 1 可用
-	VersionStatusDeprecated                      // 2 已经弃用
+	VersionStatusUnreleased VersionStatus = iota
+	VersionStatusAvailable
+	VersionStatusDeprecated
 )
 
 type ProductStatus int
@@ -46,142 +44,160 @@ const (
 	ProductStatusDeprecated
 )
 
-// NewVersion 工厂方法
-// 创建一个新的版本对象，默认状态为启用
+func (s ProductStatus) Valid() bool {
+	switch s {
+	case ProductStatusEnabled, ProductStatusDisabled, ProductStatusDeprecated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Enabled fails closed for legacy or unrecognized status values.
+func (s ProductStatus) Enabled() bool { return s == ProductStatusEnabled }
+
+// ProductPatch preserves the difference between omitted fields and an
+// explicitly empty description.
+type ProductPatch struct {
+	Name, Description *string
+	Status            *ProductStatus
+}
+
+func (p ProductPatch) Validate() error {
+	if p.Name != nil && strings.TrimSpace(*p.Name) == "" {
+		return errors.New("name is required")
+	}
+	if p.Status != nil && !p.Status.Valid() {
+		return errors.New("product status must be 1, 2 or 3")
+	}
+	if p == (ProductPatch{}) {
+		return errors.New("no product fields to update")
+	}
+	return nil
+}
+
+// SuspendsAccess applies even if a product was already suspended. Repeating
+// the operation must fence any pending heartbeat in shared-seat mode.
+func (p ProductPatch) SuspendsAccess() bool { return p.Status != nil && !p.Status.Enabled() }
+
 func NewVersion(versionCode string, releaseDate *time.Time, description *string) (*Version, error) {
 	if versionCode == "" {
 		return nil, fmt.Errorf("version code cannot be empty")
 	}
-
-	version := &Version{
+	return &Version{
 		VersionCode: versionCode,
 		ReleaseDate: releaseDate,
 		Description: description,
-		Status:      1, // 默认启用
-	}
+		Status:      int(VersionStatusAvailable),
+	}, nil
+}
 
-	return version, nil
+func (v Version) IsDraft() bool { return VersionStatus(v.Status) == VersionStatusUnreleased }
+
+func (v Version) IsAvailable() bool {
+	return VersionStatus(v.Status) == VersionStatusAvailable && v.ReleaseDate != nil
+}
+
+// PublishAt transitions only a draft. The caller supplies either the original
+// scheduled instant or the time of a manual release.
+func (v *Version) PublishAt(at time.Time) bool {
+	if !v.IsDraft() {
+		return false
+	}
+	v.Status = int(VersionStatusAvailable)
+	v.ReleaseDate = &at
+	return true
+}
+
+// ScheduledFor rechecks a scan candidate after acquiring the version lock.
+func (v Version) ScheduledFor(at time.Time) bool {
+	return v.IsDraft() && v.ReleaseDate != nil && !at.IsZero() && v.ReleaseDate.Equal(at)
+}
+
+// DueVersions orders absolute instants rather than zone-dependent date text.
+// The first release sets the initial minimum, so ties must be deterministic.
+func DueVersions(versions []Version, now time.Time) []Version {
+	var due []Version
+	for _, v := range versions {
+		if v.IsDraft() && v.ReleaseDate != nil && !v.ReleaseDate.IsZero() && !v.ReleaseDate.After(now) {
+			due = append(due, v)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		a, b := due[i], due[j]
+		if a.ReleaseDate.Equal(*b.ReleaseDate) {
+			return a.ID < b.ID
+		}
+		return a.ReleaseDate.Before(*b.ReleaseDate)
+	})
+	return due
+}
+
+func (p *Product) IsMinimumVersion(id uint) bool {
+	return p.MinSupportedVersionID != nil && *p.MinSupportedVersionID == id
 }
 
 func (p *Product) SetMinSupportedVersion(versionID uint) error {
-	var targetVersion *Version
-	for _, v := range p.VersionList {
-		if v.ID == versionID {
-			targetVersion = &v
-			break
-		}
+	version, err := p.GetVersionByID(versionID)
+	if err != nil {
+		return err
 	}
-
-	if targetVersion == nil {
-		return fmt.Errorf("version with ID %d not found", versionID)
-	}
-
-	if targetVersion.Status != 1 {
+	if !version.IsAvailable() {
 		return fmt.Errorf("version with ID %d is not enabled", versionID)
 	}
-
-	p.MinSupportedVersionID = &targetVersion.ID
+	p.MinSupportedVersionID = &versionID
 	return nil
 }
 
-// ExistsVersionCode 检查版本号是否已存在
 func (p *Product) ExistsVersionCode(versionCode string) bool {
-
-	// 检查版本号是否已存在
 	for _, v := range p.VersionList {
 		if v.VersionCode == versionCode {
 			return true
 		}
 	}
-
 	return false
 }
 
-// ReleaseVersion 发布新版本
-// 将指定版本标记为启用状态
+// ReleaseVersion preserves the scheduled time and the first minimum. Repeated
+// publication of an already available version is idempotent for this helper.
 func (p *Product) ReleaseVersion(versionID uint, releaseDate time.Time) error {
-	var targetVersion *Version
-	for i := range p.VersionList {
-		if p.VersionList[i].ID == versionID {
-			targetVersion = &p.VersionList[i]
-			break
-		}
+	v, err := p.GetVersionByID(versionID)
+	if err != nil {
+		return err
 	}
-
-	if targetVersion == nil {
-		return fmt.Errorf("version with ID %d not found", versionID)
-	}
-
-	//如果已经发布则视为成功直接返回
-	if targetVersion.Status == 1 {
+	if VersionStatus(v.Status) == VersionStatusAvailable {
 		return nil
 	}
-
-	// 更新状态为启用
-	targetVersion.Status = 1
-	if targetVersion.ReleaseDate == nil {
-		targetVersion.ReleaseDate = &releaseDate
+	if v.ReleaseDate != nil {
+		releaseDate = *v.ReleaseDate
 	}
-
-	// 如果产品还没有最低支持版本，在首次发布时自动设置
+	if !v.PublishAt(releaseDate) {
+		return fmt.Errorf("version with ID %d is not a draft", versionID)
+	}
 	if p.MinSupportedVersionID == nil {
-		p.MinSupportedVersionID = &targetVersion.ID
+		p.MinSupportedVersionID = &versionID
 	}
-
 	return nil
 }
 
-// CheckVersionSupportedById 根据id判断某个产品是否支持某个版本
 func (p *Product) CheckVersionSupportedById(versionID uint) bool {
-	targetVersion, err := p.GetVersionByID(versionID)
-	if err != nil {
-		return false
-	}
-	return p.IsVersionSupported(*targetVersion)
+	v, err := p.GetVersionByID(versionID)
+	return err == nil && p.IsVersionSupported(*v)
 }
 
-// CheckVersionSupportedByCode 根据versionCode判断某个产品是否支持某个版本
 func (p *Product) CheckVersionSupportedByCode(code string) bool {
-	targetVersion, err := p.GetVersionByCode(code)
-	if err != nil {
-		return false
-	}
-	return p.IsVersionSupported(*targetVersion)
+	v, err := p.GetVersionByCode(code)
+	return err == nil && p.IsVersionSupported(*v)
 }
 
-// IsVersionSupported 检测某个版本是否支持
-func (p *Product) IsVersionSupported(targetVersion Version) bool {
-	if targetVersion.Status != 1 {
+func (p *Product) IsVersionSupported(target Version) bool {
+	if !target.IsAvailable() || p.MinSupportedVersionID == nil {
 		return false
 	}
-	// 版本没有发布时间说明未发布，不支持
-	if targetVersion.ReleaseDate == nil {
-		return false
-	}
-
-	var minSupportVersion *Version
-	for _, v := range p.VersionList {
-		if p.MinSupportedVersionID != nil {
-			if v.ID == *p.MinSupportedVersionID {
-				minSupportVersion = &v
-				break
-			}
-		}
-	}
-
-	if minSupportVersion == nil {
-		return false // 没找到最低支持版本，视为不支持
-	}
-
-	//最低支持版本没有发布时间说明未发布，不支持
-	if minSupportVersion.ReleaseDate == nil {
-		return false
-	}
-	// 等于或晚于最低支持版本的发布时间才算支持
-	return !targetVersion.ReleaseDate.Before(*minSupportVersion.ReleaseDate)
+	minimum, err := p.GetVersionByID(*p.MinSupportedVersionID)
+	return err == nil && minimum.ReleaseDate != nil && !target.ReleaseDate.Before(*minimum.ReleaseDate)
 }
 
-// GetVersionByID 根据id获取版本信息
 func (p *Product) GetVersionByID(versionID uint) (*Version, error) {
 	for i := range p.VersionList {
 		if p.VersionList[i].ID == versionID {
