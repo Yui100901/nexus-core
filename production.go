@@ -38,9 +38,9 @@ func startupConfig(args []string) (*global.Config, startup, error) {
 		mode.initialize = true
 	}
 	if !mode.production {
-		return global.LoadConfig(), mode, nil
+		return global.ReadDevelopmentConfig(), mode, nil
 	}
-	cfg, err := global.LoadProductionConfig()
+	cfg, err := global.ReadProductionConfig()
 	return cfg, mode, err
 }
 

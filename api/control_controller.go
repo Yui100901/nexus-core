@@ -344,7 +344,7 @@ func (c *ControlController) ConnectNodeControlWebSocket(ctx *gin.Context) {
 		BadRequest(ctx, err.Error())
 		return
 	}
-	if err := service.DefaultControlWebSocketHub.ServeHTTP(ctx.Writer, ctx.Request, nodeID); err != nil {
+	if err := c.cs.ServeWebSocket(ctx.Writer, ctx.Request, nodeID); err != nil {
 		HandleError(ctx, err)
 		return
 	}

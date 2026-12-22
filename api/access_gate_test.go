@@ -85,7 +85,7 @@ func TestAccessQueueWaitAndCancel(t *testing.T) {
 func TestAccessQueueDeadlineAndPanicRelease(t *testing.T) {
 	t.Setenv("NEXUS_ACCESS_CONCURRENCY", "1")
 	t.Setenv("NEXUS_ACCESS_QUEUE_TIMEOUT_MS", "5")
-	g := newAccessGate()
+	g := testAccessGate(t)
 	g.active <- struct{}{}
 	if g.acquire(context.Background()) || len(g.waiting) > 0 {
 		t.Fatal("queue timeout leaked a slot")
@@ -106,12 +106,18 @@ func TestAccessQueueRejectsInvalidConfig(t *testing.T) {
 	for name, value := range map[string]string{"NEXUS_ACCESS_CONCURRENCY": "0", "NEXUS_ACCESS_QUEUE_SIZE": "65537", "NEXUS_ACCESS_QUEUE_TIMEOUT_MS": "bad"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, value)
-			defer func() {
-				if recover() == nil {
-					t.Fatal("invalid setting accepted")
-				}
-			}()
-			newAccessGate()
+			if _, err := readAccessSettings(); err == nil {
+				t.Fatal("invalid setting accepted")
+			}
 		})
 	}
+}
+
+func testAccessGate(t *testing.T) *accessGate {
+	t.Helper()
+	settings, err := readAccessSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return settings.gate(nil)
 }

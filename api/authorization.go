@@ -12,8 +12,7 @@ import (
 
 // Use the matched route template, never a caller-provided URL prefix. All new
 // handlers, including compatibility aliases, require admin access by default.
-func authorizeRequests() gin.HandlerFunc {
-	admins := loadAdmins()
+func authorizeRequests(admins adminDirectory, database databaseSource, rt *service.Runtime) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.FullPath()
 		route := c.Request.Method + " " + path
@@ -31,7 +30,7 @@ func authorizeRequests() gin.HandlerFunc {
 		}
 		user := admins.identity(token)
 		control := path == "/licenses/:id/service-scope" || strings.HasPrefix(path, "/control-") || strings.HasPrefix(path, "/node-capabilities") || strings.HasPrefix(path, "/node-control/")
-		if control && !service.ControlEnabled() {
+		if control && !rt.ControlEnabled() {
 			c.Abort()
 			Forbidden(c, "remote control is disabled")
 			return
@@ -43,7 +42,7 @@ func authorizeRequests() gin.HandlerFunc {
 				Forbidden(c, "node identity required")
 				return
 			}
-			ctx, err := service.AuthenticateNode(c.Request.Context(), token)
+			ctx, err := rt.AuthenticateNode(c.Request.Context(), token)
 			if err != nil {
 				c.Abort()
 				HandleError(c, err)
@@ -67,7 +66,7 @@ func authorizeRequests() gin.HandlerFunc {
 					Forbidden(c, "当前角色没有此权限")
 					return
 				}
-				if c.Request.Method != http.MethodGet && route != "POST /licenses/lookup" && !user.requireOTP(c, time.Now()) {
+				if c.Request.Method != http.MethodGet && route != "POST /licenses/lookup" && !user.requireOTP(c, database(), time.Now()) {
 					c.Abort()
 					return
 				}

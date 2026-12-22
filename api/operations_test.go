@@ -59,7 +59,7 @@ func TestProductionReadinessAndMetrics(t *testing.T) {
 func TestAccessCounters(t *testing.T) {
 	t.Setenv("NEXUS_ACCESS_CONCURRENCY", "1")
 	t.Setenv("NEXUS_ACCESS_QUEUE_SIZE", "0")
-	gate := newAccessGate()
+	gate := testAccessGate(t)
 	ctx := context.Background()
 	gate.run(ctx, func() (any, error) { return "secret-id", nil })
 	gate.stats.record(403)
@@ -71,7 +71,7 @@ func TestAccessCounters(t *testing.T) {
 	<-gate.active
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	gate.metrics(c)
+	operations{gate: gate, database: legacyDB}.metrics(c)
 	body := w.Body.String()
 	if w.Code != http.StatusOK || strings.Contains(body, "secret-id") {
 		t.Fatal("invalid metrics")

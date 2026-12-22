@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"nexus-core/global"
+	"gorm.io/gorm"
 )
 
 // Only numeric, aggregate measurements. Never retain request IDs, credentials,
@@ -30,12 +30,12 @@ type accessTiming struct {
 	logf     func(string, ...any)
 }
 
-func newAccessTiming() *accessTiming {
+func newAccessTiming(database *gorm.DB) *accessTiming {
 	t := &accessTiming{logf: log.Printf}
-	if global.DB != nil {
-		if db, err := global.DB.DB(); err == nil {
-			t.db = db
-			t.previous = db.Stats()
+	if database != nil {
+		if pool, err := database.DB(); err == nil {
+			t.db = pool
+			t.previous = pool.Stats()
 		}
 	}
 	return t

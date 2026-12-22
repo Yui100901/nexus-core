@@ -4,12 +4,14 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"nexus-core/api/dto"
 	"nexus-core/domain/service"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // AccessController 处理客户端心跳请求
@@ -17,29 +19,31 @@ import (
 type AccessController struct {
 	gate         *accessGate
 	offlineGrace time.Duration
+	wsMu         sync.Mutex
+	wsHandlers   sync.WaitGroup
 	wsContext    context.Context
 	closeSockets context.CancelFunc
 	as           *service.AccessService
 }
 
-// NewAccessController 创建新的访问控制器实例
-func NewAccessController() *AccessController {
-	ls := service.NewLicenseService()
-	ns := service.NewNodeService()
-	ps := service.NewProductService()
-	as := service.NewAccessService(ls, ns, ps)
+func newAccessController(rt *service.Runtime, db *gorm.DB, settings accessSettings) *AccessController {
 	wsContext, closeSockets := context.WithCancel(context.Background())
 	return &AccessController{
 		wsContext:    wsContext,
 		closeSockets: closeSockets,
-		gate:         newAccessGate(),
-		offlineGrace: configuredOfflineGrace(),
-		as:           as,
+		gate:         settings.gate(db),
+		offlineGrace: settings.grace,
+		as:           rt.Access(),
 	}
 }
 
 // CloseWebSockets releases connections hijacked by /access/ws during shutdown.
-func (c *AccessController) CloseWebSockets() { c.closeSockets() }
+func (c *AccessController) CloseWebSockets() {
+	c.wsMu.Lock()
+	c.closeSockets()
+	c.wsMu.Unlock()
+	c.wsHandlers.Wait()
+}
 
 // RegisterRoutes 注册访问相关的路由
 func (c *AccessController) RegisterRoutes(r *gin.Engine) {
