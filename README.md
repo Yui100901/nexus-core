@@ -25,6 +25,7 @@
 | 评估加密开销 | [三协议混合压测](scripts/security-benchmark/README.md) · [在线容量阶梯](scripts/security-benchmark/capacity.md) · [分段计时](docs/access-timing.md) |
 | 给自己的程序接入订阅 | [协议与接入选择](docs/protocols.md) · [HTTP](docs/api-examples.md) · [原生 WebSocket](docs/native-access.md) · [原生 MQTT](docs/mqtt-access.md) |
 | 部署服务、升级旧库、验证备份或排查故障 | [部署与维护](docs/operations.md) · [SQLite 配置](docs/sqlite.md) |
+| 维护后端、添加协议或业务模块 | [后端结构与开发指南](docs/backend.md) |
 | 验证改动，了解本次覆盖范围 | [回归命令](docs/regression.md) · [测试报告](docs/test-report.md) |
 
 本地快速体验需要 Go 1.24.1 或更高版本。在隔离的测试环境中，从仓库根目录运行下列 Bash 命令。两处提示输入同一个临时管理员令牌，输入过程不回显。服务默认只监听 127.0.0.1。生产部署请设置 [TLS 入口](docs/operations.md#传输安全)。
