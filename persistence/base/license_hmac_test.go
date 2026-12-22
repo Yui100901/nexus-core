@@ -136,3 +136,28 @@ func TestLicenseHMACConcurrentStartup(t *testing.T) {
 		t.Fatal("invalid key length accepted")
 	}
 }
+
+func TestLicenseProtectionIsolatedByHandle(t *testing.T) {
+	const raw = "same-test-value"
+	first := hmacDB(t, ":memory:")
+	second := hmacDB(t, ":memory:")
+	if err := licensekey.Enable(first, filepath.Join(t.TempDir(), "key")); err != nil {
+		t.Fatal(err)
+	}
+	stored := licensekey.Storage(first, raw)
+	if err := licensekey.Enable(second, filepath.Join(t.TempDir(), "key")); err != nil {
+		t.Fatal(err)
+	}
+	other := licensekey.Storage(second, raw)
+	if stored == raw || other == raw || stored == other {
+		t.Fatal("expected distinct protected values for different keys")
+	}
+	if err := first.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+		if licensekey.Storage(tx, raw) != stored {
+			return fmt.Errorf("transaction lost its handle's HMAC key")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

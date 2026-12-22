@@ -8,9 +8,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// LoadProductionConfig deliberately does not call LoadConfig. In particular
+// ReadProductionConfig deliberately does not call LoadConfig. In particular
 // a missing DB or port must never inherit the developer's SQLite defaults.
-func LoadProductionConfig() (*Config, error) {
+func ReadProductionConfig() (*Config, error) {
 	f, err := os.Open("config-dev.yml")
 	if err != nil {
 		return nil, errors.New("production requires a readable config-dev.yml")
@@ -47,6 +47,5 @@ func LoadProductionConfig() (*Config, error) {
 		(db.ConnMaxLifetimeMinutes != nil && *db.ConnMaxLifetimeMinutes < 0) {
 		return nil, errors.New("production requires matching database names and single-connection SQLite")
 	}
-	cfg = c
 	return c, nil
 }
